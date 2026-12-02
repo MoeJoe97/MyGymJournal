@@ -7,10 +7,15 @@ import {
   initializeTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
+  collection,
   deleteDoc,
   deleteField,
   doc,
+  documentId,
   getDoc,
+  getDocs,
+  query,
+  where,
   serverTimestamp,
   Timestamp,
   setDoc,
@@ -237,6 +242,42 @@ test('workout batch accepts a new personal exercise without createdAt', async ()
   batch.set(workoutRef, workout);
   batch.set(exerciseRef, { name: 'Pendlay Row', updatedAt: serverTimestamp() });
   await assertSucceeds(batch.commit());
+});
+
+test('normal, superset and drop-set batches retain stable IDs and are owner-queryable', async () => {
+  const db = userDb('alice');
+  for (const type of ['normal', 'superset', 'dropset']) {
+    const batch = writeBatch(db);
+    const count = type === 'normal' ? 1 : 2;
+    for (let index = 0; index < count; index += 1) {
+      const id = `${type}-${index}`;
+      batch.set(doc(db, 'workouts', id), {
+        userId: 'alice', exercise: type === 'superset' && index ? 'row' : 'squat',
+        exerciseDisplay: type === 'superset' && index ? 'Row' : 'Squat',
+        repetitions: 8, weight: 60, setNumber: index + 1, dayKey: '2026-01-02', timestamp: Timestamp.now(),
+        setType: type, groupId: type === 'normal' ? null : `${type}-group`, groupPosition: type === 'normal' ? null : index + 1,
+      });
+    }
+    await assertSucceeds(batch.commit());
+    const found = await assertSucceeds(getDocs(query(collection(db, 'workouts'), where('userId', '==', 'alice'), where(documentId(), '==', `${type}-0`))));
+    assert.equal(found.size, 1);
+    assert.equal(found.docs[0].data().groupId, type === 'normal' ? null : `${type}-group`);
+  }
+  await assertFails(getDocs(query(collection(userDb('bob'), 'workouts'), where('userId', '==', 'alice'), where(documentId(), '==', 'superset-0'))));
+  await assertSucceeds(updateDoc(doc(db, 'workouts', 'normal-0'), { weight: 65, updatedAt: serverTimestamp() }));
+  const found = await assertSucceeds(getDocs(query(collection(db, 'workouts'), where('userId', '==', 'alice'), where(documentId(), '==', 'normal-0'))));
+  assert.equal(found.size, 1); assert.equal(found.docs[0].data().weight, 65);
+});
+
+test('an invalid grouped row rejects the whole batch', async () => {
+  const db = userDb('alice');
+  const base = { userId: 'alice', exercise: 'squat', exerciseDisplay: 'Squat', repetitions: 8, weight: 60, setNumber: 1, dayKey: '2026-01-02', timestamp: Timestamp.now(), setType: 'dropset', groupId: 'failed-group' };
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'workouts', 'valid-row'), { ...base, groupPosition: 1 });
+  batch.set(doc(db, 'workouts', 'invalid-row'), { ...base, repetitions: 0, groupPosition: 2 });
+  await assertFails(batch.commit());
+  const found = await assertSucceeds(getDocs(query(collection(db, 'workouts'), where('userId', '==', 'alice'), where(documentId(), '==', 'valid-row'))));
+  assert.equal(found.size, 0);
 });
 
 test('personal exercise update may preserve createdAt', async () => {

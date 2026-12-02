@@ -1077,17 +1077,19 @@ setupPwa();
       // ============================
       async function loadExercises() {
         if (!auth.currentUser) return;
-        clientSideExercisesMap.clear();
-        const uid = auth.currentUser.uid;
-        const snapshot = await db.collection('users').doc(uid).collection('exercises').orderBy('name').get();
-        snapshot.forEach((doc) => clientSideExercisesMap.set(doc.id, doc.data().name));
+       const uid = auth.currentUser.uid;
+       const snapshot = await db.collection('users').doc(uid).collection('exercises').orderBy('name').get();
+       if (auth.currentUser?.uid !== uid) return;
+       clientSideExercisesMap.clear();
+       snapshot.forEach((doc) => clientSideExercisesMap.set(doc.id, doc.data().name));
       }
       function refreshAutocompleteLists() { dropdownConfigs.forEach((config) => { renderDropdownOptions(config, config.input.value || ''); hideDropdown(config); }); }
       async function refreshWorkoutCache(userId) {
-        cachedUserId = userId;
-        cachedAllWorkouts = [];
-        const snapshot = await db.collection('workouts').where('userId', '==', userId).orderBy('timestamp', 'asc').get();
-        snapshot.forEach((doc) => {
+       const snapshot = await db.collection('workouts').where('userId', '==', userId).orderBy('timestamp', 'asc').get();
+       if (auth.currentUser?.uid !== userId) return;
+       cachedUserId = userId;
+       cachedAllWorkouts = [];
+       snapshot.forEach((doc) => {
           const data = doc.data();
           const timestamp = tsToDate(data.timestamp);
           if (timestamp instanceof Date && !isNaN(timestamp)) {
@@ -1331,9 +1333,9 @@ setupPwa();
       function exerciseSelect(){const s=document.createElement('select');s.className='advanced-exercise-select';s.innerHTML='<option value="">Select exercise</option>';Array.from(clientSideExercisesMap.entries()).sort((a,b)=>a[1].localeCompare(b[1])).forEach(([k,n])=>{const o=document.createElement('option');o.value=k;o.textContent=n;s.appendChild(o)});return s;}
       function syncDropExercise(){if(activeCreateSetType!=='dropset')return;const rows=[...advancedSetRows.querySelectorAll('.advanced-set-row')],v=rows[0]?.querySelector('select')?.value||'';rows.slice(1).forEach(r=>{const s=r.querySelector('select');s.value=v;s.disabled=true});}
       function renumberAdvancedRows(){[...advancedSetRows.querySelectorAll('.advanced-set-row')].forEach((r,i)=>{r.querySelector('.advanced-row-label').textContent=activeCreateSetType==='superset'?`Exercise ${i+1}`:(i===0?'Main Set':`Drop ${i}`);r.querySelector('.advanced-row-remove').hidden=i===0});}
-      function addAdvancedRow(values={}){if(advancedSetRows.children.length>=6)return;const r=document.createElement('div');r.className='advanced-set-row';const label=document.createElement('div');label.className='advanced-row-label';const s=exerciseSelect();s.value=values.exercise||'';s.addEventListener('change',syncDropExercise);const fields=document.createElement('div');fields.className='advanced-row-fields';fields.innerHTML=`<input class="advanced-reps" type="number" min="1" max="1000" inputmode="numeric" placeholder="Reps" aria-label="Repetitions" value="${values.repetitions||''}"><input class="advanced-weight" type="number" min="0.01" max="10000" step="0.1" inputmode="decimal" placeholder="Weight kg" aria-label="Weight" value="${values.weight||''}"><input class="advanced-rpe" type="number" min="0" max="10" step="0.5" inputmode="decimal" placeholder="RPE" aria-label="RPE" value="${values.rpe??''}">`;const del=document.createElement('button');del.type='button';del.className='advanced-row-remove';del.textContent='Remove';del.onclick=()=>{r.remove();renumberAdvancedRows();syncDropExercise()};r.append(label,s,fields,del);advancedSetRows.appendChild(r);renumberAdvancedRows();syncDropExercise();}
+      function addAdvancedRow(values={}){if(advancedSetRows.children.length>=6)return;const r=document.createElement('div');r.className='advanced-set-row';const label=document.createElement('div');label.className='advanced-row-label';const s=exerciseSelect();s.value=values.exercise||'';s.addEventListener('change',syncDropExercise);const fields=document.createElement('div');fields.className='advanced-row-fields';fields.innerHTML=`<input class="advanced-reps" type="number" min="1" max="1000" inputmode="numeric" placeholder="Reps" aria-label="Repetitions" value="${values.repetitions||''}"><input class="advanced-weight" type="number" min="0.01" max="10000" step="0.1" inputmode="decimal" placeholder="Weight kg" aria-label="Weight" value="${values.weight??''}"><input class="advanced-rpe" type="number" min="0" max="10" step="0.5" inputmode="decimal" placeholder="RPE" aria-label="RPE" value="${values.rpe??''}">`;const del=document.createElement('button');del.type='button';del.className='advanced-row-remove';del.textContent='Remove';del.onclick=()=>{r.remove();renumberAdvancedRows();syncDropExercise()};r.append(label,s,fields,del);advancedSetRows.appendChild(r);renumberAdvancedRows();syncDropExercise();}
       function setCreateType(type){activeCreateSetType=type;setTypeSelector.querySelectorAll('button').forEach(b=>{const on=b.dataset.setType===type;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on))});const adv=type!=='normal';normalSetEditor.hidden=adv;advancedSetEditor.hidden=!adv;if(adv){advancedSetRows.innerHTML='';advancedSetHelp.textContent=type==='superset'?'Add at least two exercises. All exercises are saved together.':'The first row is the main set. Add reduced-weight drop stages.';addAdvancedSetRowButton.textContent=type==='superset'?'Add Exercise':'Add Drop';addAdvancedRow();addAdvancedRow()}else advancedSetRows.innerHTML='';}
-      function advancedEntries(){return [...advancedSetRows.querySelectorAll('.advanced-set-row')].map(r=>({exercise:r.querySelector('select').value,repetitions:parseInt(r.querySelector('.advanced-reps').value,10),weight:parseFloat(r.querySelector('.advanced-weight').value),rpe:parseFloat(r.querySelector('.advanced-rpe').value)}));}
+      function advancedEntries(){return [...advancedSetRows.querySelectorAll('.advanced-set-row')].map(r=>{const number=(selector)=>{const value=r.querySelector(selector).value;return value === '' ? NaN : Number(value);};return {exercise:r.querySelector('select').value,repetitions:number('.advanced-reps'),weight:number('.advanced-weight'),rpe:number('.advanced-rpe')};});}
       function validEntry(e,needExercise=true){return(!needExercise||e.exercise)&&Number.isInteger(e.repetitions)&&e.repetitions>0&&e.repetitions<=1000&&Number.isFinite(e.weight)&&e.weight>=0&&e.weight<=10000&&(e.rpe===null||(Number.isFinite(e.rpe)&&e.rpe>=0&&e.rpe<=10));}
       // ============================
       // Workout mutations
@@ -1361,90 +1363,142 @@ setupPwa();
         return number;
       }
 
+      const workoutsSaving = new Set();
+      function setCreateFieldsDisabled(disabled) {
+        [createExerciseSearch, createRepetitionsInput, createWeightInput, createRpeInput, addAdvancedSetRowButton, ...setTypeSelector.querySelectorAll('button'), ...advancedSetRows.querySelectorAll('input, select, button')].forEach((element) => { element.disabled = disabled; });
+      }
+      const workoutIntentKey = (uid) => `gymJournal:workoutIntent:${uid}`;
+      function readWorkoutIntent(uid) {
+        try { return JSON.parse(localStorage.getItem(workoutIntentKey(uid)) || 'null'); }
+        catch (_) { throw new Error('The previous workout draft could not be read from this device.'); }
+      }
+      function storeWorkoutIntent(uid, intent) {
+        try { localStorage.setItem(workoutIntentKey(uid), JSON.stringify(intent)); }
+        catch (_) { throw new Error('Could not save the workout draft on this device. Check browser storage.'); }
+      }
+      async function reconcileWorkoutIntent(uid, intent) {
+        const results = await Promise.all(intent.entries.map((entry) => db.collection('workouts').where('userId', '==', uid).where(firebase.firestore.FieldPath.documentId(), '==', entry.id).get({ source: 'server' })));
+        return results.every((result, index) => {
+          if (result.empty) return false;
+          const data = result.docs[0].data(), entry = intent.entries[index];
+          return data.exercise === entry.exercise && data.exerciseDisplay === entry.exerciseDisplay && data.repetitions === entry.repetitions && data.weight === entry.weight && data.rpe === entry.rpe && data.dayKey === intent.dayKey && data.setType === intent.type && data.groupId === intent.groupId && data.groupPosition === (intent.groupId ? index + 1 : null);
+        });
+      }
       async function saveWorkoutEntry() {
         const u = auth.currentUser;
-        if (!u) { showErrorMessage("Please log in first (Account)."); return; }
-        if (activeCreateSetType === "normal" && !validateCreateRequiredValues()) return;
-        setLinkSaving(createSaveButton, true, "Save");
+        if (!u) { showErrorMessage('Please log in first (Account).'); return; }
+        if (workoutsSaving.has(u.uid)) return;
+        workoutsSaving.add(u.uid);
+        setCreateFieldsDisabled(true);
+        setLinkSaving(createSaveButton, true, 'Save');
+        let committed = false;
         try {
-          let entries = [];
-          if (activeCreateSetType === "normal") {
-            const p = resolveCreateExerciseFromUI();
-            entries = [{ exercise: p.exerciseKey, exerciseDisplay: p.exerciseDisplay, repetitions: parseInt(createRepetitionsInput.value, 10), weight: parseFloat(createWeightInput.value), rpe: getRPEForCalculation(createRpeInput.value) }];
-            if (!validEntry(entries[0])) throw Error("Please enter valid values.");
+          let intent = readWorkoutIntent(u.uid);
+          if (intent && intent.phase === 'saving') {
+            if (!await reconcileWorkoutIntent(u.uid, intent)) throw new Error('A previous workout save is unconfirmed. Check your workout history and connection; its draft has been retained.');
+            committed = true;
           } else {
-            const rows = advancedEntries().map((entry) => ({ ...entry, rpe: Number.isFinite(entry.rpe) ? entry.rpe : null }));
-            if (activeCreateSetType === "superset") {
-              if (rows.length < 2 || rows.some((entry) => !validEntry(entry))) throw Error("A superset needs at least two complete exercises.");
-              entries = rows.map((entry) => ({ ...entry, exerciseDisplay: getExerciseDisplayNameFromKey(entry.exercise) }));
-            } else {
-              if (rows.length < 2 || !validEntry(rows[0]) || rows.slice(1).some((entry) => !validEntry(entry, false))) throw Error("A drop set needs a complete main set and at least one complete drop.");
-              const exercise = rows[0].exercise;
-              const name = getExerciseDisplayNameFromKey(exercise);
-              entries = rows.map((entry) => ({ ...entry, exercise, exerciseDisplay: name }));
+            if (!intent) {
+              if (activeCreateSetType === 'normal' && !validateCreateRequiredValues()) return;
+              let entries;
+              if (activeCreateSetType === 'normal') {
+                const p = resolveCreateExerciseFromUI();
+                entries = [{ exercise: p.exerciseKey, exerciseDisplay: p.exerciseDisplay, repetitions: Number(createRepetitionsInput.value), weight: Number(createWeightInput.value), rpe: getRPEForCalculation(createRpeInput.value) }];
+                if (!validEntry(entries[0])) throw new Error('Please enter valid values.');
+              } else {
+                const rows = advancedEntries().map((entry) => ({ ...entry, rpe: Number.isFinite(entry.rpe) ? entry.rpe : null }));
+                if (activeCreateSetType === 'superset') {
+                  if (rows.length < 2 || rows.some((entry) => !validEntry(entry))) throw new Error('A superset needs at least two complete exercises.');
+                  entries = rows.map((entry) => ({ ...entry, exerciseDisplay: getExerciseDisplayNameFromKey(entry.exercise) }));
+                } else {
+                  if (rows.length < 2 || !validEntry(rows[0]) || rows.slice(1).some((entry) => !validEntry(entry, false))) throw new Error('A drop set needs a complete main set and at least one complete drop.');
+                  entries = rows.map((entry) => ({ ...entry, exercise: rows[0].exercise, exerciseDisplay: getExerciseDisplayNameFromKey(rows[0].exercise) }));
+                }
+              }
+              const now = new Date();
+              intent = { uid: u.uid, phase: 'prepared', type: activeCreateSetType, date: now.toISOString(), dayKey: getLocalDayKey(now), groupId: activeCreateSetType === 'normal' ? null : groupId(activeCreateSetType), entries: entries.map((entry) => ({ ...entry, id: db.collection('workouts').doc().id })) };
+              storeWorkoutIntent(u.uid, intent);
+            }
+            if (intent.uid !== u.uid) throw new Error('This workout draft belongs to another account.');
+            const now = new Date(intent.date), batch = db.batch(), next = new Map(), exercises = new Map();
+            for (let i = 0; i < intent.entries.length; i += 1) {
+              const entry = intent.entries[i];
+              if (!next.has(entry.exercise)) next.set(entry.exercise, await getNextSetNumberForDay(u.uid, entry.exercise, now));
+              if (auth.currentUser?.uid !== u.uid) throw new Error('The signed-in account changed.');
+              const setNumber = normalizeWorkoutNumber(next.get(entry.exercise), { integer: true, min: 1, max: 1000 });
+              if (setNumber === null || !validEntry(entry)) throw new Error('Please enter valid values.');
+              next.set(entry.exercise, setNumber + 1);
+              const metrics = calculateWorkoutMetrics(entry);
+              batch.set(db.collection('workouts').doc(entry.id), { userId: u.uid, exercise: entry.exercise, exerciseDisplay: entry.exerciseDisplay, repetitions: entry.repetitions, weight: entry.weight, setNumber, dayKey: intent.dayKey, rpe: entry.rpe, e1RM: normalizeWorkoutNumber(metrics.e1RM, { min: 0, optional: true }), intensityVolume: normalizeWorkoutNumber(metrics.intensityVolume, { min: 0, optional: true }), timestamp: firebase.firestore.Timestamp.fromDate(new Date(now.getTime() + i)), setType: intent.type, groupId: intent.groupId, groupPosition: intent.groupId ? i + 1 : null });
+              exercises.set(entry.exercise, entry.exerciseDisplay);
+            }
+            exercises.forEach((name, key) => batch.set(db.collection('users').doc(u.uid).collection('exercises').doc(key), { name, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true }));
+            intent.phase = 'saving'; storeWorkoutIntent(u.uid, intent);
+            try { await batch.commit(); committed = true; }
+            catch (error) {
+              if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') { intent.phase = 'rejected'; storeWorkoutIntent(u.uid, intent); }
+              throw error;
             }
           }
-          const now = new Date();
-          const dayKey = getLocalDayKey(now);
-          const groupIdValue = activeCreateSetType === "normal" ? null : groupId(activeCreateSetType);
-          const batch = db.batch();
-          const next = new Map();
-          const exercises = new Map();
-          let workoutDocumentCount = 0;
-          for (let i = 0; i < entries.length; i += 1) {
-            const entry = entries[i];
-            if (!next.has(entry.exercise)) {
-              next.set(entry.exercise, await getNextSetNumberForDay(u.uid, entry.exercise, now));
-            }
-            const setNumber = normalizeWorkoutNumber(next.get(entry.exercise), { integer: true, min: 1 });
-            const repetitions = normalizeWorkoutNumber(entry.repetitions, { integer: true, min: 1, max: 1000 });
-            const weight = normalizeWorkoutNumber(entry.weight, { min: 0, max: 10000 });
-            const rpe = normalizeWorkoutNumber(entry.rpe, { min: 0, max: 10, optional: true });
-            if (repetitions === null || weight === null || setNumber === null || (entry.rpe !== null && rpe === null)) throw Error("Please enter valid values.");
-            next.set(entry.exercise, setNumber + 1);
-            const metrics = calculateWorkoutMetrics({ repetitions, weight, rpe });
-            const e1RM = normalizeWorkoutNumber(metrics.e1RM, { min: 0, optional: true });
-            const intensityVolume = normalizeWorkoutNumber(metrics.intensityVolume, { min: 0, optional: true });
-            const ref = db.collection("workouts").doc();
-            batch.set(ref, { userId: u.uid, exercise: entry.exercise, exerciseDisplay: entry.exerciseDisplay, repetitions, weight, setNumber, dayKey, rpe, e1RM, intensityVolume, timestamp: firebase.firestore.Timestamp.fromDate(new Date(now.getTime() + i)), setType: activeCreateSetType, groupId: groupIdValue, groupPosition: groupIdValue ? i + 1 : null });
-            workoutDocumentCount += 1;
-            exercises.set(entry.exercise, entry.exerciseDisplay);
-          }
-          exercises.forEach((name, key) => batch.set(db.collection("users").doc(u.uid).collection("exercises").doc(key), { name, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true }));
-          if (import.meta.env.DEV) console.log("[v0] commit workout batch", { workoutDocumentCount, exerciseDocumentCount: exercises.size, setType: activeCreateSetType });
-          await batch.commit();
-          await loadExercises();
-          await refreshWorkoutCache(u.uid);
-          refreshAutocompleteLists();
-          activeExerciseKey = entries[0].exercise;
+          if (auth.currentUser?.uid !== u.uid) return;
+          localStorage.removeItem(workoutIntentKey(u.uid));
+          showSuccessMessage(`Saved ${intent.type === 'normal' ? intent.entries[0].exerciseDisplay : intent.type === 'superset' ? 'superset' : 'drop set'}.`);
           closeCreateModal({ restoreFocus: false });
-          activateTab("progress");
-          tabProgress.focus();
-          await syncExerciseAcrossTabs(activeExerciseKey, { forceLatestSets: true, activateProgressTab: false });
-          renderOverallChartAndExercisesList();
-          showSuccessMessage(`Saved ${activeCreateSetType === "normal" ? entries[0].exerciseDisplay : activeCreateSetType === "superset" ? "superset" : "drop set"}.`);
+          try {
+            await loadExercises(); if (auth.currentUser?.uid !== u.uid) return;
+            await refreshWorkoutCache(u.uid); if (auth.currentUser?.uid !== u.uid) return;
+            refreshAutocompleteLists(); activeExerciseKey = intent.entries[0].exercise; activateTab('progress'); tabProgress.focus();
+            await syncExerciseAcrossTabs(activeExerciseKey, { forceLatestSets: true, activateProgressTab: false }); renderOverallChartAndExercisesList();
+          } catch (_) { showErrorMessage('Workout saved, but the display could not refresh.'); }
         } catch (error) {
-          console.error("[v0] workout save failed", error);
-          console.error({ errorCode: error?.code || null, errorMessage: error?.message || String(error), operationName: "saveWorkoutEntry" });
-          const message = error?.code === "permission-denied" ? "Workout could not be saved because database access was denied. Please reload the app and try again." : (error?.message || "The workout could not be saved.");
-          showCreateInlineMessage(message);
-          showErrorMessage(message);
+          if (auth.currentUser?.uid === u.uid) {
+            const message = committed ? 'Workout saved, but its local recovery record could not be cleared.' : (error?.message || 'The workout could not be saved.');
+            showCreateInlineMessage(message); showErrorMessage(message);
+          }
         } finally {
-          setLinkSaving(createSaveButton, false, "Save");
+          workoutsSaving.delete(u.uid);
+          if (auth.currentUser?.uid === u.uid) {
+            let hasIntent = true;
+            try { hasIntent = !!readWorkoutIntent(u.uid); } catch (_) {}
+            setCreateFieldsDisabled(hasIntent);
+            setLinkSaving(createSaveButton, false, 'Save');
+          }
         }
       }
 
-      function openCreateModal() { if (!auth.currentUser) { showErrorMessage('Please log in first (Account).'); return; } modalReturnFocus.set(createModal, document.activeElement); createModal.classList.add('open'); showElementForA11y(createModal); updateContextualActions(); createExerciseSearch.value=''; createRepetitionsInput.value=''; createWeightInput.value=''; createRpeInput.value=''; setCreateType('normal'); clearCreateInlineMessage(); setLinkSaving(createSaveButton, false, 'Save'); setTimeout(() => createExerciseSearch.focus(), 60); }
+      function openCreateModal() {
+        const uid = auth.currentUser?.uid;
+        if (!uid) { showErrorMessage('Please log in first (Account).'); return; }
+        let intent;
+        try { intent = readWorkoutIntent(uid); } catch (error) { showErrorMessage(error.message); return; }
+        modalReturnFocus.set(createModal, document.activeElement); createModal.classList.add('open'); showElementForA11y(createModal); updateContextualActions();
+        createExerciseSearch.value = ''; createRepetitionsInput.value = ''; createWeightInput.value = ''; createRpeInput.value = '';
+        setCreateType(intent?.type || 'normal');
+        if (intent) {
+          if (intent.type === 'normal') {
+            const entry = intent.entries[0]; createExerciseSearch.value = entry.exerciseDisplay; createRepetitionsInput.value = entry.repetitions; createWeightInput.value = entry.weight; createRpeInput.value = entry.rpe ?? '';
+          } else {
+            advancedSetRows.innerHTML = ''; intent.entries.forEach(addAdvancedRow);
+          }
+          showCreateInlineMessage('A previous submission is retained. Save will verify or retry these unchanged values.');
+        } else clearCreateInlineMessage();
+        setCreateFieldsDisabled(!!intent || workoutsSaving.has(uid));
+        setLinkSaving(createSaveButton, workoutsSaving.has(uid), 'Save'); setTimeout(() => (intent ? createSaveButton : createExerciseSearch).focus(), 60);
+      }
       async function saveEditedWorkout() {
-        if (!editWorkoutId || !validateEditRequiredValues()) return;
+        if (!editWorkoutId || editSaveButton.disabled || !validateEditRequiredValues()) return;
         const repetitions=Number(editRepsInput.value), weight=Number(editWeightInput.value), rpe=Number(editRpeInput.value);
         try {
           const { e1RM, intensityVolume }=calculateWorkoutMetrics({repetitions,weight,rpe});
           editSaveButton.disabled=true;
+          const uid = auth.currentUser?.uid;
           await db.collection('workouts').doc(editWorkoutId).update({repetitions,weight,rpe,e1RM,intensityVolume,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
-          await refreshWorkoutCache(auth.currentUser.uid); returnToExerciseLog(); renderOverallChartAndExercisesList();
-          if(activeExerciseKey) await syncExerciseAcrossTabs(activeExerciseKey,{forceLatestSets:false,activateProgressTab:false});
+          if (auth.currentUser?.uid !== uid) return;
           showSuccessMessage('Entry updated successfully.');
+          try {
+            await refreshWorkoutCache(uid); returnToExerciseLog(); renderOverallChartAndExercisesList();
+            if(activeExerciseKey) await syncExerciseAcrossTabs(activeExerciseKey,{forceLatestSets:false,activateProgressTab:false});
+          } catch (_) { showErrorMessage('Entry updated, but the display could not refresh.'); }
         } catch(error) { console.error(error); showErrorMessage(error.message || 'The entry could not be updated.'); } finally { editSaveButton.disabled=false; }
       }
 
@@ -1471,36 +1525,53 @@ setupPwa();
        trainingSetList.innerHTML = '';
        state.sets.forEach((set, index) => {
         const row = document.createElement('div'); row.className = 'training-set-row';
-        row.innerHTML = `<span class="training-set-number">${index + 1}</span><input class="training-set-weight" type="number" inputmode="decimal" placeholder="kg" value="${set.weight}"><input class="training-set-reps" type="number" inputmode="numeric" placeholder="reps" value="${set.repetitions}"><span class="training-set-status">${set.status === 'complete' ? 'Saved' : 'Incomplete'}</span>`;
+        row.dataset.setId = set.id;
+        row.innerHTML = `<span class="training-set-number">${index + 1}</span><input class="training-set-weight" type="number" inputmode="decimal" placeholder="kg" aria-label="Set ${index + 1} weight"><input class="training-set-reps" type="number" inputmode="numeric" placeholder="reps" aria-label="Set ${index + 1} repetitions"><span class="training-set-status" aria-live="polite"></span>`;
         const [weight, reps] = row.querySelectorAll('input');
+        weight.value = set.weight; reps.value = set.repetitions;
         weight.addEventListener('input', () => trainingMode.updateSet(set.id, { weight: weight.value }));
         reps.addEventListener('input', () => trainingMode.updateSet(set.id, { repetitions: reps.value }));
-        row.querySelector('.training-set-status').textContent = set.status === 'complete' ? 'Saved' : 'Incomplete';
+        row.querySelector('.training-set-status').textContent = trainingMode.status(set);
         trainingSetList.appendChild(row);
        });
        if (!state.sets.length) trainingSetList.innerHTML = '<div class="empty-state"><strong>Add your first set</strong><span>Enter weight or repetitions first. Partial sets remain visible until completed.</span></div>';
       }
-      async function saveTrainingState(state) {
-       if (!auth.currentUser || !state.exercise) return;
-       const completed = state.sets.filter((set) => set.status === 'complete');
-       for (const set of completed) {
-        if (set.firestoreId) continue;
-        const reps = Number(set.repetitions), weight = Number(set.weight), rpe = 0;
-        const metrics = calculateWorkoutMetrics({ repetitions: reps, weight, rpe });
-        const ref = db.collection('workouts').doc();
-        await ref.set({ userId: auth.currentUser.uid, exercise: state.exercise, exerciseDisplay: getExerciseDisplayNameFromKey(state.exercise), repetitions: reps, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, setNumber: await getNextSetNumberForDay(auth.currentUser.uid, state.exercise, new Date(`${state.date}T12:00:00`)), dayKey: state.date, timestamp: firebase.firestore.Timestamp.fromDate(new Date(`${state.date}T12:00:00`)), setType: 'normal', groupId: null, groupPosition: null, trainingMode: true, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
-        set.firestoreId = ref.id;
+      async function saveTrainingSet({ uid, set, snapshot, kind }) {
+       if (auth.currentUser?.uid !== uid) throw new Error('The signed-in account changed.');
+       const { exercise, date, repetitions, weight, rpe } = snapshot;
+       const metrics = calculateWorkoutMetrics({ repetitions, weight, rpe });
+       const ref = db.collection('workouts').doc(set.firestoreId);
+       if (kind === 'update') {
+        await ref.update({ repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+       } else {
+        const setNumber = await getNextSetNumberForDay(uid, exercise, new Date(`${date}T12:00:00`));
+        if (auth.currentUser?.uid !== uid) throw new Error('The signed-in account changed.');
+        await ref.set({ userId: uid, exercise, exerciseDisplay: getExerciseDisplayNameFromKey(exercise), repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, setNumber, dayKey: date, timestamp: firebase.firestore.Timestamp.fromDate(new Date(`${date}T12:00:00`)), setType: 'normal', groupId: null, groupPosition: null, trainingMode: true, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
        }
-       await refreshWorkoutCache(auth.currentUser.uid);
-       renderOverallChartAndExercisesList();
-       document.getElementById('trainingModeStatus').textContent = 'Saved';
+       if (auth.currentUser?.uid === uid) refreshWorkoutCache(uid).then(() => { if (auth.currentUser?.uid === uid) renderOverallChartAndExercisesList(); }).catch(() => { if (auth.currentUser?.uid === uid) showErrorMessage('Workout saved, but the display could not refresh.'); });
+      }
+      async function reconcileTrainingSet({ uid, set, snapshot }) {
+       const result = await db.collection('workouts').where('userId', '==', uid).where(firebase.firestore.FieldPath.documentId(), '==', set.firestoreId).get({ source: 'server' });
+       if (result.empty) return false;
+       const data = result.docs[0].data();
+       return data.exercise === snapshot.exercise && data.dayKey === snapshot.date && data.weight === snapshot.weight && data.repetitions === snapshot.repetitions && (data.rpe ?? 0) === snapshot.rpe;
+      }
+      function updateTrainingStatus(state) {
+       if (!trainingMode) return;
+       state.sets.forEach((set) => {
+        const row = [...trainingSetList.querySelectorAll('.training-set-row')].find((item) => item.dataset.setId === set.id);
+        if (row) row.querySelector('.training-set-status').textContent = trainingMode.status(set);
+       });
+       const statuses = state.sets.map(trainingMode.status);
+       document.getElementById('trainingModeStatus').textContent = statuses.includes('Error') ? 'Error' : statuses.includes('Saving') ? 'Saving' : statuses.length && statuses.every((status) => status === 'Saved') ? 'Saved' : 'Unsaved';
       }
       function updateTrainingTimer({ detail }) { if (!restTimerValue) return; const seconds = Math.max(0, detail.remaining); restTimerValue.textContent = seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : 'Rest complete'; restTimerState.textContent = detail.paused ? 'Paused' : seconds ? 'Rest timer' : 'Ready for the next set'; }
       document.addEventListener('gymjournal:timer', updateTrainingTimer);
-      startTrainingModeButton?.addEventListener('click', () => { if (!auth.currentUser) { openLoginOverlay(); return; } trainingMode?.start(activeExerciseKey || ''); openBottomSheet(trainingModeSheet); if (!trainingMode.state.sets.length) trainingMode.addSet(); renderTrainingMode(trainingMode.state); });
+      startTrainingModeButton?.addEventListener('click', () => { if (!auth.currentUser) { openLoginOverlay(); return; } try { trainingMode?.start(activeExerciseKey || ''); openBottomSheet(trainingModeSheet); if (!trainingMode.state.sets.length) trainingMode.addSet(); renderTrainingMode(trainingMode.state); } catch (error) { showErrorMessage(error.message); } });
       addTrainingSetButton?.addEventListener('click', () => { trainingMode.addSet(); renderTrainingMode(trainingMode.state); });
       finishTrainingButton?.addEventListener('click', async () => {
         if (!trainingMode?.state.active || finishTrainingButton.disabled) return;
+        const uid = auth.currentUser?.uid;
         finishTrainingButton.disabled = true;
         finishTrainingButton.setAttribute('aria-busy', 'true');
         finishTrainingButton.textContent = 'Saving…';
@@ -1509,7 +1580,7 @@ setupPwa();
           closeBottomSheet(trainingModeSheet);
           showSuccessMessage('Training session saved.');
         } catch (error) {
-          showErrorMessage(error?.message || 'The training session could not be saved.');
+          if (auth.currentUser?.uid === uid) showErrorMessage(error?.message || 'The training session could not be saved.');
         } finally {
           finishTrainingButton.disabled = false;
           finishTrainingButton.removeAttribute('aria-busy');
@@ -1517,7 +1588,7 @@ setupPwa();
           updateContextualActions();
         }
       });
-      leaveTrainingModeButton?.addEventListener('click', async () => { await trainingMode.leave(); closeBottomSheet(trainingModeSheet); });
+      leaveTrainingModeButton?.addEventListener('click', async () => { try { await trainingMode.leave(); closeBottomSheet(trainingModeSheet); } catch (error) { showErrorMessage(error.message || 'Could not preserve your draft.'); } });
       restTimerAddButton?.addEventListener('click', () => trainingMode?.addRest(30));
       restTimerPauseButton?.addEventListener('click', () => { trainingMode?.pause(); restTimerPauseButton.textContent = trainingMode.state.timer.paused ? 'Resume' : 'Pause'; });
 
@@ -1805,7 +1876,7 @@ setupPwa();
       setsNextDayButton.addEventListener('click', async () => { if (!activeExerciseKey || !auth.currentUser) return; const allItems = await fetchWorkoutsForExercise(auth.currentUser.uid, activeExerciseKey); const dayKeys = uniqueSortedDayKeys(allItems); const current = setsDaySelect.value; const idx = dayKeys.indexOf(current); if (idx >= 0 && idx < dayKeys.length - 1) { const nextKey = dayKeys[idx + 1]; setsDaySelect.value = nextKey; await renderSetsChartsForExercise(activeExerciseKey, nextKey, false); } });
 
       [createExerciseSearch, createRepetitionsInput, createWeightInput, createRpeInput].forEach((inputEl) => {
-        inputEl.addEventListener('keydown', async (e) => { if (e.key !== 'Enter') return; e.preventDefault(); if (hasCreateRequiredValues()) await saveWorkoutEntry(); else { showCreateInlineMessage('Please enter all values before saving.'); showErrorMessage('Please enter all values before saving.'); } });
+        inputEl.addEventListener('keydown', async (e) => { if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; e.preventDefault(); if (hasCreateRequiredValues()) await saveWorkoutEntry(); else { showCreateInlineMessage('Please enter all values before saving.'); showErrorMessage('Please enter all values before saving.'); } });
         inputEl.addEventListener('input', () => { if (hasCreateRequiredValues()) clearCreateInlineMessage(); });
       });
       setTypeSelector.addEventListener('click',e=>{const b=e.target.closest('.set-type-btn');if(b)setCreateType(b.dataset.setType)});
@@ -1837,6 +1908,8 @@ setupPwa();
           await trainingMode.finish();
           closeBottomSheet(trainingModeSheet);
           showSuccessMessage('Training session saved.');
+        } catch (error) {
+          showErrorMessage(error?.message || 'The training session could not be saved.');
         } finally {
           fabFinishWorkout.disabled = false;
           fabFinishWorkout.textContent = 'Finish workout';
@@ -1848,8 +1921,16 @@ setupPwa();
       attachSheetSwipeToClose(exerciseLogSheet, closeExerciseLogSheet);
       attachSheetSwipeToClose(accountSheet, closeAccountSheet);
 
+      let trainingOwner = null;
       auth.onAuthStateChanged(async (user) => {
+       if (trainingOwner !== (user?.uid || null)) {
+        trainingMode?.reset();
+        trainingOwner = user?.uid || null;
+        closeBottomSheet(trainingModeSheet);
+        closeCreateModal({ restoreFocus: false });
+       }
        await authPersistenceReady;
+       if (auth.currentUser?.uid !== user?.uid) return;
        if (!user) {
         onboarding?.close({ saveDismissal: false });
         syncUiForLoggedOutUser();
@@ -2011,10 +2092,10 @@ setupPwa();
        closeWeight: () => closeBottomSheet(featureDom.weightSheet)
       });
 
-      trainingMode = createTrainingMode({ db, auth, getExercises: () => clientSideExercisesMap, getPreviousSession: () => [], calculateMetrics: calculateWorkoutMetrics, onSaved: saveTrainingState });
+      trainingMode = createTrainingMode({ db, auth, getExercises: () => clientSideExercisesMap, getPreviousSession: () => [], calculateMetrics: calculateWorkoutMetrics, saveSet: saveTrainingSet, reconcileSet: reconcileTrainingSet, onChange: updateTrainingStatus, onError: (error) => showErrorMessage(error.message || 'Training could not be saved.') });
 
       function getMyGymJournalLocalStorageKeys(uid) {
-       return ['gymJournal:weightUnit','gymJournal:defaultPeriod','gymJournal:restDuration',`gymJournal:trainingDraft:${uid}`,`gymJournal:onboardingCompleted:${uid}`];
+       return ['gymJournal:weightUnit','gymJournal:defaultPeriod','gymJournal:restDuration',`gymJournal:trainingDraft:${uid}`,`gymJournal:workoutIntent:${uid}`,`gymJournal:onboardingCompleted:${uid}`];
       }
       function clearMyGymJournalLocalData(uid) { getMyGymJournalLocalStorageKeys(uid).forEach((key) => localStorage.removeItem(key)); }
       function toPortableValue(value) {
@@ -2033,11 +2114,11 @@ setupPwa();
          db.collection('users').doc(user.uid).collection('exercises').get(),
          db.collection('users').doc(user.uid).collection('bodyWeights').get(),
         ]);
-        const data = { schemaVersion: 1, exportedAt: new Date().toISOString(), profile: toPortableValue(profileSnap.data() || {}), workouts: workoutsSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), exercises: exercisesSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), bodyWeights: bodyWeightsSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), localPreferences: Object.fromEntries(['gymJournal:weightUnit','gymJournal:defaultPeriod','gymJournal:restDuration',`gymJournal:trainingDraft:${user.uid}`,`gymJournal:onboardingCompleted:${user.uid}`].map((key) => [key, localStorage.getItem(key)])) };
+        const data = { schemaVersion: 1, exportedAt: new Date().toISOString(), profile: toPortableValue(profileSnap.data() || {}), workouts: workoutsSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), exercises: exercisesSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), bodyWeights: bodyWeightsSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), localPreferences: Object.fromEntries(['gymJournal:weightUnit','gymJournal:defaultPeriod','gymJournal:restDuration',`gymJournal:trainingDraft:${user.uid}`,`gymJournal:workoutIntent:${user.uid}`,`gymJournal:onboardingCompleted:${user.uid}`].map((key) => [key, localStorage.getItem(key)])) };
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `mygymjournal-data-${new Date().toISOString().slice(0,10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 0); showSuccessMessage('Your data export was downloaded.');
        } catch (error) { console.error('[privacy] export failed', error?.code || 'unknown'); showErrorMessage('Could not export your data. Please try again.'); }
       }
-      function clearLocalDataForCurrentUser() { const uid = auth.currentUser?.uid; if (!uid) return; if (window.confirm('Clear MyGymJournal drafts and preferences from this device?')) { clearMyGymJournalLocalData(uid); openAccountSheet(); showSuccessMessage('Local MyGymJournal data cleared.'); } }
+      function clearLocalDataForCurrentUser() { const uid = auth.currentUser?.uid; if (!uid) return; if (window.confirm('Clear drafts and preferences from this device? Unsaved or unconfirmed workouts and their recovery information will be lost. A pending save may still reach the server.')) { trainingMode?.reset(); clearMyGymJournalLocalData(uid); openAccountSheet(); showSuccessMessage('Local MyGymJournal data cleared.'); } }
 
       // Override account deletion cleanup to include body weight entries as well.
       async function deleteUserOwnedData(uid) {
