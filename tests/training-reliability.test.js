@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTrainingMode } from '../src/training-mode.js';
+import { acquireWorkoutLock } from '../src/workout-lock.js';
 
 class MemoryStorage {
   values = new Map();
@@ -18,13 +19,13 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function harness({ storage = new MemoryStorage(), auth = { currentUser: { uid: 'alice' } }, saveSet, reconcileSet } = {}) {
+function harness({ storage = new MemoryStorage(), auth = { currentUser: { uid: 'alice' } }, prepareSet, saveSet, reconcileSet } = {}) {
   globalThis.localStorage = storage;
   let nextId = 0;
   const writes = [];
   const documents = new Map();
   const db = { collection: () => ({ doc: () => ({ id: `stable-${++nextId}` }) }) };
-  const mode = createTrainingMode({ db, auth, saveSet: saveSet || (async (operation) => { writes.push(operation); documents.set(operation.set.firestoreId, operation.snapshot); }), reconcileSet: reconcileSet || (async ({ set, snapshot }) => JSON.stringify(documents.get(set.firestoreId)) === JSON.stringify(snapshot)), onError() {} });
+  const mode = createTrainingMode({ db, auth, prepareSet, saveSet: saveSet || (async (operation) => { writes.push(operation); documents.set(operation.set.firestoreId, operation.snapshot); }), reconcileSet: reconcileSet || (async ({ set, snapshot }) => JSON.stringify(documents.get(set.firestoreId)) === JSON.stringify(snapshot)), onError() {} });
   return { mode, storage, auth, writes, documents };
 }
 
@@ -41,6 +42,7 @@ test('rapid saves use one durable ID and wait for confirmation', async () => {
   const savedDraft = JSON.parse(h.storage.getItem('gymJournal:trainingDraft:alice'));
   assert.equal(savedDraft.sets[0].firestoreId, row.firestoreId);
   const one = h.mode.flush(), two = h.mode.flush();
+  await Promise.resolve();
   assert.equal(one, two); assert.equal(calls.length, 1); assert.equal(h.mode.status(row), 'Saving');
   pending.resolve(); await one;
   assert.equal(h.mode.status(row), 'Saved'); assert.equal(calls[0].set.firestoreId, row.firestoreId);
@@ -64,6 +66,7 @@ test('edits during and after a save update the original document', async () => {
 test('reload during an interrupted save keeps identity and does not create again', async () => {
   const wait = deferred(), h = harness({ saveSet: () => wait.promise });
   h.mode.start('squat'); const row = complete(h.mode); const inFlight = h.mode.flush().catch(() => {});
+  await Promise.resolve();
   const saved = h.storage.getItem('gymJournal:trainingDraft:alice'); h.mode.reset();
   const restored = harness({ storage: h.storage, reconcileSet: async () => false });
   restored.mode.start();
@@ -76,7 +79,7 @@ test('reload during an interrupted save keeps identity and does not create again
 
 test('reload recognizes a matching committed write without a duplicate', async () => {
   const wait = deferred(), h = harness({ saveSet: () => wait.promise });
-  h.mode.start('squat'); const row = complete(h.mode); const inFlight = h.mode.flush().catch(() => {}); h.mode.reset();
+  h.mode.start('squat'); const row = complete(h.mode); const inFlight = h.mode.flush().catch(() => {}); await Promise.resolve(); h.mode.reset();
   const restored = harness({ storage: h.storage, reconcileSet: async () => true });
   restored.mode.start(); await restored.mode.flush();
   assert.equal(restored.mode.state.sets[0].firestoreId, row.firestoreId);
@@ -138,4 +141,81 @@ test('account switching prevents an old save finishing the new session', async (
   h.auth.currentUser = { uid: 'bob' }; h.mode.reset(); h.mode.start('press');
   pending.resolve(); await assert.rejects(finish, /account changed/);
   assert.equal(h.mode.state.exercise, 'press'); assert.ok(h.storage.getItem('gymJournal:trainingDraft:alice')); h.mode.reset();
+});
+
+test('pre-write failures can be retried without an uncertain intent', async () => {
+  let attempt = 0;
+  const h = harness({ prepareSet: async () => { if (!attempt++) throw new Error('offline before write'); } });
+  h.mode.start('squat'); const row = complete(h.mode);
+  await assert.rejects(h.mode.flush(), /offline before write/);
+  assert.equal(row.pending, undefined); assert.equal(row.phase, 'error');
+  await h.mode.flush(); assert.equal(h.mode.status(row), 'Saved'); assert.equal(h.writes.length, 1); h.mode.reset();
+});
+
+test('a confirmed rejection can be corrected and retried with the same ID', async () => {
+  let attempt = 0;
+  const h = harness({ saveSet: async () => { if (!attempt++) throw Object.assign(new Error('rejected'), { code: 'permission-denied' }); } });
+  h.mode.start('squat'); const row = complete(h.mode); const id = row.firestoreId;
+  await assert.rejects(h.mode.flush(), /rejected/); assert.equal(row.pending, null);
+  h.mode.updateSet(row.id, { weight: '55' }); await h.mode.flush();
+  assert.equal(row.firestoreId, id); assert.equal(h.mode.status(row), 'Saved'); h.mode.reset();
+});
+
+test('post-commit storage failure keeps the in-memory confirmation', async () => {
+  const storage = new MemoryStorage(); let fail = false;
+  const original = storage.setItem.bind(storage); storage.setItem = (...args) => { if (fail) throw new Error('quota'); original(...args); };
+  const h = harness({ storage, saveSet: async () => { fail = true; } });
+  h.mode.start('squat'); const row = complete(h.mode); await h.mode.flush();
+  assert.equal(h.mode.status(row), 'Saved'); assert.equal(row.pending, null); h.mode.reset();
+});
+
+test('exercise is bound on entry and cannot be silently changed', async () => {
+  const h = harness(); h.mode.start('squat'); const row = h.mode.addSet();
+  h.mode.setExercise('press'); h.mode.updateSet(row.id, { weight: '30', repetitions: '8' });
+  assert.throws(() => h.mode.setExercise('squat'), /different exercise/);
+  await h.mode.flush(); assert.equal(h.writes[0].snapshot.exercise, 'press'); h.mode.reset();
+});
+
+test('selecting an exercise binds an existing partial row', () => {
+  const h = harness(); h.mode.start(); const row = h.mode.addSet();
+  h.mode.updateSet(row.id, { weight: '30' }); h.mode.setExercise('press');
+  assert.equal(row.boundExercise, 'press'); assert.throws(() => h.mode.setExercise('squat'), /different exercise/); h.mode.reset();
+});
+
+test('leaving starts autosave without waiting for server confirmation', async () => {
+  const pending = deferred(), calls = [];
+  const h = harness({ saveSet: (operation) => { calls.push(operation); return pending.promise; } });
+  h.mode.start('squat'); const row = complete(h.mode); await h.mode.leave();
+  await Promise.resolve(); assert.equal(calls.length, 1); assert.equal(h.mode.state.active, false);
+  assert.equal(row.phase, 'saving'); assert.ok(h.storage.getItem('gymJournal:trainingDraft:alice'));
+  pending.resolve(); await h.mode.flush(); assert.equal(h.mode.status(row), 'Saved'); h.mode.reset();
+});
+
+test('legacy rows without IDs require explicit discard and are never retried', async () => {
+  const storage = new MemoryStorage();
+  storage.setItem('gymJournal:trainingDraft:alice', JSON.stringify({ exercise: 'squat', date: '2026-05-01', sets: [{ id: 'legacy', weight: '20', repetitions: '4' }] }));
+  const h = harness({ storage }); h.mode.start();
+  await assert.rejects(h.mode.flush(), /no stable ID/); assert.equal(h.writes.length, 0);
+  h.mode.discardSet('legacy'); assert.equal(h.mode.state.sets.length, 0); h.mode.reset();
+});
+
+test('conflicts block stale retries until explicitly discarded', async () => {
+  const h = harness({ saveSet: async ({ kind }) => { if (kind === 'update') throw Object.assign(new Error('changed elsewhere'), { code: 'conflict' }); } });
+  h.mode.start('squat'); const row = complete(h.mode); await h.mode.flush();
+  h.mode.updateSet(row.id, { weight: '60' }); await assert.rejects(h.mode.flush(), /changed elsewhere/);
+  assert.equal(row.phase, 'conflict'); await assert.rejects(h.mode.flush(), /workout editor/);
+  h.mode.discardSet(row.id); h.mode.reset();
+});
+
+test('workout locks refuse another tab and unsupported browsers', async () => {
+  let held = false;
+  const locks = { request: async (_name, _options, callback) => {
+    if (held) return callback(null);
+    held = true; try { return await callback({ name: 'lock' }); } finally { held = false; }
+  } };
+  const release = await acquireWorkoutLock('alice', locks);
+  await assert.rejects(acquireWorkoutLock('alice', locks), /another tab/);
+  release(); await new Promise((resolve) => setTimeout(resolve, 0));
+  const releaseAgain = await acquireWorkoutLock('alice', locks); releaseAgain();
+  await assert.rejects(acquireWorkoutLock('alice', {}), /Web Locks/);
 });

@@ -269,6 +269,16 @@ test('normal, superset and drop-set batches retain stable IDs and are owner-quer
   assert.equal(found.size, 1); assert.equal(found.docs[0].data().weight, 65);
 });
 
+test('owner-scoped recovery lists existing and missing IDs without weakening isolation', async () => {
+  await seed('workouts/alice-existing', { userId: 'alice', exercise: 'squat' });
+  await seed('workouts/bob-existing', { userId: 'bob', exercise: 'press' });
+  const own = await assertSucceeds(getDocs(query(collection(userDb('alice'), 'workouts'), where('userId', '==', 'alice'))));
+  assert.equal(own.docs.some((item) => item.id === 'alice-existing'), true);
+  assert.equal(own.docs.some((item) => item.id === 'missing'), false);
+  assert.equal(own.docs.some((item) => item.id === 'bob-existing'), false);
+  await assertFails(getDocs(query(collection(userDb('bob'), 'workouts'), where('userId', '==', 'alice'))));
+});
+
 test('an invalid grouped row rejects the whole batch', async () => {
   const db = userDb('alice');
   const base = { userId: 'alice', exercise: 'squat', exerciseDisplay: 'Squat', repetitions: 8, weight: 60, setNumber: 1, dayKey: '2026-01-02', timestamp: Timestamp.now(), setType: 'dropset', groupId: 'failed-group' };
@@ -276,8 +286,8 @@ test('an invalid grouped row rejects the whole batch', async () => {
   batch.set(doc(db, 'workouts', 'valid-row'), { ...base, groupPosition: 1 });
   batch.set(doc(db, 'workouts', 'invalid-row'), { ...base, repetitions: 0, groupPosition: 2 });
   await assertFails(batch.commit());
-  const found = await assertSucceeds(getDocs(query(collection(db, 'workouts'), where('userId', '==', 'alice'), where(documentId(), '==', 'valid-row'))));
-  assert.equal(found.size, 0);
+  const found = await assertSucceeds(getDocs(query(collection(db, 'workouts'), where('userId', '==', 'alice'))));
+  assert.equal(found.docs.some((item) => item.id === 'valid-row'), false);
 });
 
 test('personal exercise update may preserve createdAt', async () => {
