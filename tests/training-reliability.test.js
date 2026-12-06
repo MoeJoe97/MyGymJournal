@@ -207,6 +207,57 @@ test('conflicts block stale retries until explicitly discarded', async () => {
   h.mode.discardSet(row.id); h.mode.reset();
 });
 
+test('new rests use the device preference, default to 90 seconds, and isolate +30', () => {
+  const h = harness();
+  h.mode.start('squat');
+  assert.equal(h.mode.state.timer.duration, 90);
+  const first = h.mode.addSet(); h.mode.updateSet(first.id, { weight: '20' });
+  h.mode.addRest(30);
+  assert.equal(h.mode.state.timer.duration, 120);
+  assert.equal(h.storage.getItem('gymJournal:restDuration'), null);
+  h.storage.setItem('gymJournal:restDuration', '180');
+  const second = h.mode.addSet(); h.mode.updateSet(second.id, { weight: '30' });
+  assert.equal(h.mode.state.timer.duration, 180);
+  assert.equal(h.storage.getItem('gymJournal:restDuration'), '180');
+  h.mode.reset();
+  const next = harness({ storage: h.storage });
+  next.mode.start();
+  assert.equal(next.mode.state.timer.duration, 180);
+  next.mode.reset();
+});
+
+test('a paused draft restores its timer and ignores later preference changes', async () => {
+  const h = harness(); h.storage.setItem('gymJournal:restDuration', '60');
+  h.mode.start('squat'); const row = h.mode.addSet(); h.mode.updateSet(row.id, { weight: '20' });
+  h.mode.addRest(30); h.mode.pause();
+  const timer = { ...h.mode.state.timer };
+  await h.mode.leave(); h.mode.reset();
+  h.storage.setItem('gymJournal:restDuration', '180');
+  const restored = harness({ storage: h.storage }); restored.mode.start();
+  assert.deepEqual(restored.mode.state.timer, timer);
+  restored.mode.pause(); assert.equal(restored.mode.state.timer.paused, false);
+  restored.mode.reset();
+});
+
+test('timer uses elapsed timestamps across background and pause transitions', () => {
+  const originalNow = Date.now, originalDocument = globalThis.document;
+  let now = 1000000, lastEvent;
+  Date.now = () => now;
+  globalThis.document = { dispatchEvent(event) { if (event.type === 'gymjournal:timer') lastEvent = event.detail; } };
+  const h = harness();
+  try {
+    h.mode.start('squat'); assert.equal(lastEvent.started, false);
+    const row = h.mode.addSet(); h.mode.updateSet(row.id, { weight: '20' });
+    assert.equal(lastEvent.remaining, 90);
+    now += 25000; h.mode.refreshTimer(); assert.equal(lastEvent.remaining, 65);
+    h.mode.pause(); assert.equal(lastEvent.paused, true);
+    now += 60000; h.mode.refreshTimer(); assert.equal(lastEvent.remaining, 65);
+    h.mode.addRest(30); assert.equal(lastEvent.remaining, 95);
+    h.mode.pause(); assert.equal(lastEvent.paused, false);
+    now += 100000; h.mode.refreshTimer(); assert.equal(lastEvent.remaining, 0);
+  } finally { h.mode.reset(); Date.now = originalNow; globalThis.document = originalDocument; }
+});
+
 test('workout locks refuse another tab and unsupported browsers', async () => {
   let held = false;
   const locks = { request: async (_name, _options, callback) => {

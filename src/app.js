@@ -10,7 +10,7 @@ import { createOnboarding } from "./ui/onboarding.js";
 import "./ui/onboarding.css";
 import "./pwa.css";
 import { setupPwa } from "./pwa.js";
-import { createTrainingMode } from "./training-mode.js";
+import { createTrainingMode, getDefaultRestDuration } from "./training-mode.js";
 import { acquireWorkoutLock } from "./workout-lock.js";
 
 // ============================
@@ -48,6 +48,7 @@ import { acquireWorkoutLock } from "./workout-lock.js";
       const weightUnitSelect = document.getElementById('weightUnitSelect');
       const defaultPeriodSelect = document.getElementById('defaultPeriodSelect');
       const restDurationSelect = document.getElementById('restDurationSelect');
+      const trainingRestDurationSelect = document.getElementById('trainingRestDurationSelect');
       const installAppButton = document.getElementById('installAppButton');
 
 // ============================
@@ -616,6 +617,7 @@ setupPwa();
         ignoreNextLoggedOutSync = true;
         await user.delete();
         clearMyGymJournalLocalData(user.uid);
+        syncRestDurationControls();
         closeCloseAccountOverlay();
        } catch (error) {
         showDeletionSuccessAfterLogout = false;
@@ -1066,7 +1068,7 @@ setupPwa();
       function closeBottomSheet(sheetEl) { const wasOpen = sheetEl.classList.contains('open'); const shouldReturnToDrawer = sheetEl.dataset.returnToDrawer === 'true'; sheetEl.classList.remove('open'); hideElementForA11y(sheetEl); sheetEl.dataset.returnToDrawer = 'false'; if (shouldReturnToDrawer) openDrawer(); else if (wasOpen) { const target = sheetReturnFocus.get(sheetEl); requestAnimationFrame(() => (target?.isConnected && !target.closest('[inert]') ? target : menuButton).focus()); } updateContextualActions(); }
       function openExerciseLogSheet({ returnToDrawer = false } = {}) { openBottomSheet(exerciseLogSheet, { returnToDrawer }); renderExerciseLog(); }
       function closeExerciseLogSheet() { closeBottomSheet(exerciseLogSheet); }
-      function openAccountSheet() { closeDrawer(); forceAccountButtonsToViewMode(); setAccountEditMode(false); if (weightUnitSelect) weightUnitSelect.value = localStorage.getItem('gymJournal:weightUnit') || 'kg'; if (defaultPeriodSelect) defaultPeriodSelect.value = localStorage.getItem('gymJournal:defaultPeriod') || 'max'; if (restDurationSelect) restDurationSelect.value = localStorage.getItem('gymJournal:restDuration') || '90'; openBottomSheet(accountSheet, { returnToDrawer: false }); loadCurrentUserProfile().then(() => { forceAccountButtonsToViewMode(); setAccountEditMode(false); }).catch(console.error); }
+      function openAccountSheet() { closeDrawer(); forceAccountButtonsToViewMode(); setAccountEditMode(false); if (weightUnitSelect) weightUnitSelect.value = localStorage.getItem('gymJournal:weightUnit') || 'kg'; if (defaultPeriodSelect) defaultPeriodSelect.value = localStorage.getItem('gymJournal:defaultPeriod') || 'max'; if (restDurationSelect) restDurationSelect.value = String(getDefaultRestDuration()); openBottomSheet(accountSheet, { returnToDrawer: false }); loadCurrentUserProfile().then(() => { forceAccountButtonsToViewMode(); setAccountEditMode(false); }).catch(console.error); }
       function closeAccountSheet() { closeBottomSheet(accountSheet); }
       function returnToExerciseLog() { editWorkoutModal.classList.remove('open'); hideElementForA11y(editWorkoutModal); editWorkoutId = null; openBottomSheet(exerciseLogSheet, { returnToDrawer: false }); renderExerciseLog(); }
       function openEditWorkoutModal(item) { exerciseLogSheet.classList.remove('open'); exerciseLogSheet.setAttribute('aria-hidden','true'); hideElementForA11y(exerciseLogSheet); editWorkoutId=item.id; editExerciseInput.value=item.exerciseDisplay || item.exercise; editRepsInput.value=item.repetitions; editWeightInput.value=item.weight; editRpeInput.value=item.rpe ?? ''; editWorkoutModal.classList.add('open'); showElementForA11y(editWorkoutModal); }
@@ -1630,8 +1632,9 @@ setupPwa();
        const statuses = state.sets.map(trainingMode.status);
        document.getElementById('trainingModeStatus').textContent = statuses.includes('Error') ? 'Error' : statuses.includes('Saving') ? 'Saving' : statuses.length && statuses.every((status) => status === 'Saved') ? 'Saved' : 'Unsaved';
       }
-      function updateTrainingTimer({ detail }) { if (!restTimerValue) return; const seconds = Math.max(0, detail.remaining); restTimerValue.textContent = seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : 'Rest complete'; restTimerState.textContent = detail.paused ? 'Paused' : seconds ? 'Rest timer' : 'Ready for the next set'; }
+      function updateTrainingTimer({ detail }) { if (!restTimerValue) return; const seconds = Math.max(0, detail.remaining); restTimerValue.textContent = !detail.started ? 'Ready' : seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : 'Rest complete'; restTimerState.textContent = detail.paused ? 'Paused' : !detail.started || seconds ? 'Rest timer' : 'Ready for the next set'; restTimerPauseButton.textContent = detail.paused ? 'Resume' : 'Pause'; }
       document.addEventListener('gymjournal:timer', updateTrainingTimer);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && trainingMode?.state.active) trainingMode.refreshTimer(); });
       startTrainingModeButton?.addEventListener('click', async () => {
         const uid = auth.currentUser?.uid;
         if (!uid) { openLoginOverlay(); return; }
@@ -1676,7 +1679,7 @@ setupPwa();
         } catch (error) { showErrorMessage(error.message || 'Could not preserve your draft.'); }
       });
       restTimerAddButton?.addEventListener('click', () => trainingMode?.addRest(30));
-      restTimerPauseButton?.addEventListener('click', () => { trainingMode?.pause(); restTimerPauseButton.textContent = trainingMode.state.timer.paused ? 'Resume' : 'Pause'; });
+      restTimerPauseButton?.addEventListener('click', () => trainingMode?.pause());
 
       // ============================
       // Auth
@@ -1930,7 +1933,17 @@ setupPwa();
       logoutButton.addEventListener('click', logoutCurrentUser);
       weightUnitSelect?.addEventListener('change', () => localStorage.setItem('gymJournal:weightUnit', weightUnitSelect.value));
       defaultPeriodSelect?.addEventListener('change', () => { localStorage.setItem('gymJournal:defaultPeriod', defaultPeriodSelect.value); activeRangeTraining = defaultPeriodSelect.value; setActiveButtons(rangeFilterDiv, activeRangeTraining); renderOverallChartAndExercisesList(); });
-      restDurationSelect?.addEventListener('change', () => { localStorage.setItem('gymJournal:restDuration', restDurationSelect.value); });
+      function syncRestDurationControls() {
+        const value = String(getDefaultRestDuration());
+        if (restDurationSelect) restDurationSelect.value = value;
+        if (trainingRestDurationSelect) trainingRestDurationSelect.value = value;
+      }
+      [restDurationSelect, trainingRestDurationSelect].forEach((select) => select?.addEventListener('change', () => {
+        localStorage.setItem('gymJournal:restDuration', select.value);
+        syncRestDurationControls();
+      }));
+      window.addEventListener('storage', (event) => { if (event.key === 'gymJournal:restDuration' || event.key === null) syncRestDurationControls(); });
+      syncRestDurationControls();
 
       createModalOverlay.addEventListener('click', closeCreateModal);
       createModalClose.addEventListener('click', closeCreateModal);
@@ -2252,7 +2265,7 @@ setupPwa();
        try {
         release = await acquireWorkoutLock(uid);
         if (auth.currentUser?.uid !== uid) return;
-        if (window.confirm('Clear drafts and preferences from this device? Unsaved or unconfirmed workouts and their recovery information will be lost. A pending save may still reach the server.')) { trainingMode?.reset(); clearMyGymJournalLocalData(uid); openAccountSheet(); showSuccessMessage('Local MyGymJournal data cleared.'); }
+        if (window.confirm('Clear drafts and preferences from this device? Unsaved or unconfirmed workouts and their recovery information will be lost. A pending save may still reach the server.')) { trainingMode?.reset(); clearMyGymJournalLocalData(uid); syncRestDurationControls(); openAccountSheet(); showSuccessMessage('Local MyGymJournal data cleared.'); }
        } catch (error) { showErrorMessage(error.message); } finally { release?.(); }
       }
 

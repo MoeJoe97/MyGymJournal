@@ -56,7 +56,7 @@
                 Progress is calculated from the first and latest training day in the selected range.
               </div>
             </div>
-            <div class="training-actions"><button id="startTrainingModeButton" class="link-btn muted" type="button">Start training mode</button><span id="trainingModeStatus" class="save-status" aria-live="polite"></span></div>
+            <div class="training-actions"><div class="training-rest-preference"><label for="trainingRestDurationSelect">Default rest time</label><select id="trainingRestDurationSelect" aria-describedby="trainingRestDurationHint"><option value="60">60 seconds</option><option value="90">90 seconds</option><option value="120">120 seconds</option><option value="180">180 seconds</option></select></div><span id="trainingRestDurationHint" class="save-status">Also updates Account settings. Current rests keep their time.</span><button id="startTrainingModeButton" class="link-btn muted" type="button">Start training mode</button><span id="trainingModeStatus" class="save-status" aria-live="polite"></span></div>
             <div id="rangeFilter" data-tour="training-period-selector">
               <button type="button" class="range-btn" data-range="day">Day</button>
               <button type="button" class="range-btn" data-range="week">Week</button>
