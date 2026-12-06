@@ -11,6 +11,12 @@
 | Low | `src/app.js` | A few debug/error logs may include operational context; one previous workout error log included a user identifier. | Remove user identifiers and avoid logging profile/workout contents. | Yes: the identifier-containing workout error log now omits the UID; error code/message remain for diagnostics. | No |
 | Low | `index.html` | Repository contains lowercase `index.html`; no `Index.html` duplicate exists, avoiding case-sensitive deployment ambiguity. | Keep the lowercase Vite entry as the single canonical file. | Verified; no change needed. | No |
 
+### Workout recovery limitations
+
+Workout creation and training drafts use an exclusive, per-account Web Lock for this origin. A second tab must wait until the first closes its workout form or finishes/leaves training and any in-flight save settles. Browsers without Web Locks cannot edit these drafts. This is coordination, not cross-tab draft synchronization; other devices are not covered. Training edits use a Firestore transaction to detect changes to the saved values, but the workout editor itself does not perform conflict detection against other editor sessions.
+
+An interrupted or pending save is not automatically retried if its outcome cannot be verified. Check workout history before explicitly discarding its recovery record or row; a pending write may still complete and manually entering it again can create duplicates. Legacy rows without stable IDs also require this manual review. Recovery currently reads the signed-in user's workouts from the server and filters IDs locally to remain compatible with the existing Rules; it may be expensive for large histories. Local drafts are device-only and unavailable if browser storage is cleared or fails.
+
 ## Firebase and data model
 
 | Severity | Affected file/component | Observed problem and impact | Recommendation | Implemented? | Firebase Console work? |
