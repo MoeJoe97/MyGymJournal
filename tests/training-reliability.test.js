@@ -170,17 +170,49 @@ test('post-commit storage failure keeps the in-memory confirmation', async () =>
   assert.equal(h.mode.status(row), 'Saved'); assert.equal(row.pending, null); h.mode.reset();
 });
 
-test('exercise is bound on entry and cannot be silently changed', async () => {
-  const h = harness(); h.mode.start('squat'); const row = h.mode.addSet();
-  h.mode.setExercise('press'); h.mode.updateSet(row.id, { weight: '30', repetitions: '8' });
-  assert.throws(() => h.mode.setExercise('squat'), /different exercise/);
-  await h.mode.flush(); assert.equal(h.writes[0].snapshot.exercise, 'press'); h.mode.reset();
+test('switching exercises keeps each row bound and preserves saved IDs', async () => {
+  const h = harness(); h.mode.start('squat'); const squat = h.mode.addSet();
+  h.mode.updateSet(squat.id, { weight: '30', repetitions: '8' }); await h.mode.flush();
+  const originalId = squat.firestoreId;
+  h.mode.setExercise('press'); const press = h.mode.addSet();
+  h.mode.updateSet(press.id, { weight: '20', repetitions: '10', rpe: '0' }); await h.mode.flush();
+  h.mode.setExercise('squat'); h.mode.updateSet(squat.id, { repetitions: '9' }); await h.mode.flush();
+  assert.equal(squat.firestoreId, originalId); assert.equal(h.writes.at(-1).snapshot.exercise, 'squat');
+  assert.equal(h.writes.find((write) => write.snapshot.exercise === 'press').snapshot.rpe, 0);
+  assert.equal(press.boundExercise, 'press'); h.mode.reset();
 });
 
-test('selecting an exercise binds an existing partial row', () => {
+test('multi-exercise drafts restore saved and incomplete rows under their original exercises', async () => {
+  const h = harness(); h.mode.start('squat'); const first = complete(h.mode); await h.mode.flush();
+  h.mode.setExercise('press'); const partial = h.mode.addSet(); h.mode.updateSet(partial.id, { weight: '12' });
+  await h.mode.leave(); h.mode.reset(); h.mode.start();
+  assert.deepEqual(h.mode.state.sets.map(row => [row.boundExercise, row.firestoreId]), [['squat', first.firestoreId], ['press', partial.firestoreId]]);
+  assert.equal(h.mode.status(h.mode.state.sets[0]), 'Saved');
+  await assert.rejects(h.mode.finish(), /unsaved or incomplete/); h.mode.reset();
+});
+
+test('out-of-range RPE cannot be saved, and legacy zero remains zero', async () => {
+  const h = harness(); h.mode.start('squat'); const row = complete(h.mode);
+  h.mode.updateSet(row.id, { rpe: '11' }); await h.mode.flush();
+  assert.equal(h.writes.length, 0); await assert.rejects(h.mode.finish(), /unsaved or incomplete/);
+  h.mode.updateSet(row.id, { rpe: '0' }); await h.mode.flush(); h.mode.reset(); h.mode.start();
+  assert.equal(h.mode.state.sets[0].rpe, '0'); assert.equal(h.mode.status(h.mode.state.sets[0]), 'Saved'); h.mode.reset();
+});
+
+test('selecting an exercise binds an existing partial row across switches', () => {
   const h = harness(); h.mode.start(); const row = h.mode.addSet();
   h.mode.updateSet(row.id, { weight: '30' }); h.mode.setExercise('press');
-  assert.equal(row.boundExercise, 'press'); assert.throws(() => h.mode.setExercise('squat'), /different exercise/); h.mode.reset();
+  h.mode.setExercise('squat'); assert.equal(row.boundExercise, 'press');
+  assert.equal(row.weight, '30'); h.mode.reset();
+});
+
+test('blank and zero RPE remain distinct and survive later edits', async () => {
+  const h = harness(); h.mode.start('squat'); const row = complete(h.mode);
+  await h.mode.flush(); assert.equal(h.writes.at(-1).snapshot.rpe, null);
+  h.mode.updateSet(row.id, { rpe: '0' }); await h.mode.flush();
+  assert.equal(h.writes.at(-1).snapshot.rpe, 0);
+  h.mode.updateSet(row.id, { repetitions: '9' }); await h.mode.flush();
+  assert.equal(h.writes.at(-1).snapshot.rpe, 0); h.mode.reset();
 });
 
 test('leaving starts autosave without waiting for server confirmation', async () => {
