@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createTrainingMode } from '../src/training-mode.js';
 import { acquireWorkoutLock } from '../src/workout-lock.js';
 
@@ -224,6 +225,50 @@ test('new rests use the device preference, default to 90 seconds, and isolate +3
   next.mode.start();
   assert.equal(next.mode.state.timer.duration, 180);
   next.mode.reset();
+});
+
+test('changing the default preserves a running timer and applies to the next set', () => {
+  const h = harness();
+  h.mode.start('squat');
+  const first = h.mode.addSet(); h.mode.updateSet(first.id, { weight: '20' });
+  h.mode.addRest(30);
+  const currentTimer = { ...h.mode.state.timer };
+  h.storage.setItem('gymJournal:restDuration', '60');
+  assert.deepEqual(h.mode.state.timer, currentTimer);
+  const next = h.mode.addSet(); h.mode.updateSet(next.id, { weight: '30' });
+  assert.equal(h.mode.state.timer.duration, 60);
+  assert.equal(h.storage.getItem('gymJournal:restDuration'), '60');
+  h.mode.reset();
+});
+
+test('the shared rest selector belongs to the timer card, not the home actions', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const homeActions = html.match(/<div class="training-actions">.*?<\/div>/)?.[0];
+  const timerCard = html.match(/<div id="restTimerCard".*?<\/select><\/div><\/div>/)?.[0];
+  assert.ok(homeActions);
+  assert.doesNotMatch(homeActions, /trainingRestDurationSelect|Default rest time/);
+  assert.match(timerCard || '', /<label for="trainingRestDurationSelect">/);
+  assert.match(timerCard || '', /id="trainingRestDurationSelect"/);
+  assert.match(html, /id="restDurationSelect"/);
+  assert.equal((html.match(/id="trainingRestDurationSelect"/g) || []).length, 1);
+});
+
+test('a running timer continues using timestamps after reload', () => {
+  const originalNow = Date.now, originalDocument = globalThis.document;
+  let now = 1000000, lastEvent;
+  Date.now = () => now;
+  globalThis.document = { dispatchEvent(event) { if (event.type === 'gymjournal:timer') lastEvent = event.detail; } };
+  const h = harness();
+  let restored;
+  try {
+    h.mode.start('squat');
+    const row = h.mode.addSet(); h.mode.updateSet(row.id, { weight: '20' });
+    h.mode.addRest(30);
+    h.mode.reset(); now += 25000;
+    restored = harness({ storage: h.storage }); restored.mode.start();
+    assert.equal(lastEvent.remaining, 95);
+    assert.equal(restored.mode.state.timer.duration, 120);
+  } finally { h.mode.reset(); restored?.mode.reset(); Date.now = originalNow; globalThis.document = originalDocument; }
 });
 
 test('a paused draft restores its timer and ignores later preference changes', async () => {
