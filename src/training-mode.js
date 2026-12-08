@@ -1,3 +1,8 @@
+export function getDefaultRestDuration() {
+  const duration = Number(localStorage.getItem('gymJournal:restDuration'));
+  return [60, 90, 120, 180].includes(duration) ? duration : 90;
+}
+
 export function createTrainingMode({ db, auth, getExercises, getPreviousSession, calculateMetrics, prepareSet = async () => undefined, saveSet, reconcileSet, onChange, onError }) {
   const emptyState = () => ({ active: false, exercise: '', date: '', sets: [], timer: { startedAt: 0, duration: 90, paused: false, pausedAt: 0, elapsedBeforePause: 0 } });
   const state = emptyState();
@@ -56,12 +61,16 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
       return restored;
     }) : [];
   };
+  const refreshTimer = () => {
+    const { startedAt, duration, paused, elapsedBeforePause } = state.timer;
+    const elapsed = paused ? elapsedBeforePause : Math.floor((Date.now() - startedAt) / 1000);
+    const remaining = startedAt ? Math.max(0, duration - elapsed) : 0;
+    document.dispatchEvent(new CustomEvent('gymjournal:timer', { detail: { remaining, paused, started: Boolean(startedAt) } }));
+  };
   const startTimer = () => {
     clearInterval(timerId);
-    timerId = setInterval(() => {
-      const remaining = Math.max(0, state.timer.duration - Math.floor((Date.now() - state.timer.startedAt) / 1000));
-      document.dispatchEvent(new CustomEvent('gymjournal:timer', { detail: { remaining: state.timer.paused ? state.timer.duration - state.timer.elapsedBeforePause : remaining, paused: state.timer.paused } }));
-    }, 500);
+    refreshTimer();
+    timerId = setInterval(refreshTimer, 500);
   };
   const start = (exercise = '') => {
     const uid = auth.currentUser?.uid;
@@ -70,8 +79,8 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
       reset(); owner = uid;
       try { load(uid); } catch (error) { reset(); throw error; }
     }
+    if (!state.date) state.timer.duration = getDefaultRestDuration();
     state.active = true; state.exercise ||= exercise; state.date ||= new Date().toISOString().slice(0, 10);
-    state.timer.duration = Number(localStorage.getItem('gymJournal:restDuration') || 90);
     persist(); startTimer(); notify();
     document.dispatchEvent(new CustomEvent('gymjournal:training-start', { detail: { ...state } }));
   };
@@ -89,7 +98,7 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
     const set = state.sets.find ( (item) => item.id === id); if (!set) return;
     Object.assign(set, patch);
     if (state.exercise && (set.weight !== '' || set.repetitions !== '')) { set.boundExercise ||= state.exercise; set.boundDate ||= state.date; }
-    if (!set.startedAt && Object.values(patch).some((value) => value !== '')) { set.startedAt = Date.now(); state.timer.startedAt = set.startedAt; state.timer.paused = false; }
+    if (!set.startedAt && Object.values(patch).some((value) => value !== '')) { set.startedAt = Date.now(); state.timer.startedAt = set.startedAt; state.timer.duration = getDefaultRestDuration(); state.timer.paused = false; state.timer.elapsedBeforePause = 0; refreshTimer(); }
     if (set.phase === 'error' && !set.pending) set.phase = 'unsaved';
     scheduleSave();
   };
@@ -168,7 +177,7 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
     pending.catch((error) => { if (current(uid, token)) report(error); });
     document.dispatchEvent(new CustomEvent('gymjournal:training-leave'));
   };
-  const pause = () => { if (!state.timer.startedAt) return; state.timer.paused = !state.timer.paused; if (state.timer.paused) state.timer.elapsedBeforePause = Math.min(state.timer.duration, Math.floor((Date.now() - state.timer.startedAt) / 1000)); else state.timer.startedAt = Date.now() - state.timer.elapsedBeforePause * 1000; persistSafely(); };
-  const addRest = (seconds) => { state.timer.duration += seconds; persistSafely(); };
-  return { state, start, addSet, updateSet, setExercise, discardSet, finish, leave, pause, addRest, flush, reset, status, getPreviousSession, getExercises, calculateMetrics };
+  const pause = () => { if (!state.timer.startedAt) return; state.timer.paused = !state.timer.paused; if (state.timer.paused) state.timer.elapsedBeforePause = Math.min(state.timer.duration, Math.floor((Date.now() - state.timer.startedAt) / 1000)); else state.timer.startedAt = Date.now() - state.timer.elapsedBeforePause * 1000; persistSafely(); refreshTimer(); };
+  const addRest = (seconds) => { if (!state.timer.startedAt) return; state.timer.duration += seconds; persistSafely(); refreshTimer(); };
+  return { state, start, addSet, updateSet, setExercise, discardSet, finish, leave, pause, addRest, refreshTimer, flush, reset, status, getPreviousSession, getExercises, calculateMetrics };
 }
