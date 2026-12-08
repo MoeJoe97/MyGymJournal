@@ -21,10 +21,10 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
   };
   const report = (error) => { onError?.(error); notify(); };
   const persistSafely = () => { try { persist(); return true; } catch (error) { report(error); return false; } };
-  const snapshot = (set) => ({ exercise: set.boundExercise || state.exercise, date: set.boundDate || state.date, weight: Number(set.weight), repetitions: Number(set.repetitions), rpe: set.rpe === '' || set.rpe == null ? 0 : Number(set.rpe) });
+  const snapshot = (set) => ({ exercise: set.boundExercise || state.exercise, date: set.boundDate || state.date, weight: Number(set.weight), repetitions: Number(set.repetitions), rpe: set.rpe === '' || set.rpe == null ? null : Number(set.rpe) });
   const valid = (set) => {
     const value = snapshot(set);
-    return set.weight !== '' && set.repetitions !== '' && value.exercise && Number.isFinite(value.weight) && value.weight >= 0 && value.weight <= 10000 && Number.isInteger(value.repetitions) && value.repetitions > 0 && value.repetitions <= 1000 && Number.isFinite(value.rpe) && value.rpe >= 0 && value.rpe <= 10;
+    return set.weight !== '' && set.repetitions !== '' && value.exercise && Number.isFinite(value.weight) && value.weight >= 0 && value.weight <= 10000 && Number.isInteger(value.repetitions) && value.repetitions > 0 && value.repetitions <= 1000 && (value.rpe === null || (Number.isFinite(value.rpe) && value.rpe >= 0 && value.rpe <= 10));
   };
   const same = (a, b) => !!a && !!b && ['exercise', 'date', 'weight', 'repetitions', 'rpe'].every((field) => a[field] === b[field]);
   const status = (set) => {
@@ -55,9 +55,14 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
     state.sets = Array.isArray(value.sets) ? value.sets.map((set) => {
       const restored = { ...set, phase: set.phase === 'saving' ? 'uncertain' : (set.phase || (set.firestoreId ? 'uncertain' : 'legacy')) };
       if (!restored.firestoreId) restored.phase = 'legacy';
-      if (restored.firestoreId && !set.phase && !set.pending) restored.pending = { kind: 'create', snapshot: snapshot(restored) };
-      restored.boundExercise ||= restored.confirmed?.exercise || restored.pending?.snapshot?.exercise || '';
-      restored.boundDate ||= restored.confirmed?.date || restored.pending?.snapshot?.date || '';
+      if (restored.firestoreId && !set.phase && !set.pending) {
+        const legacySnapshot = snapshot(restored);
+        if (legacySnapshot.rpe === null) legacySnapshot.rpe = 0;
+        restored.pending = { kind: 'create', snapshot: legacySnapshot };
+      }
+      restored.boundExercise ||= restored.confirmed?.exercise || restored.pending?.snapshot?.exercise || value.exercise || '';
+      restored.boundDate ||= restored.confirmed?.date || restored.pending?.snapshot?.date || value.date || '';
+      if ((restored.rpe === '' || restored.rpe == null) && (restored.confirmed?.rpe === 0 || restored.pending?.snapshot?.rpe === 0)) restored.rpe = '0';
       return restored;
     }) : [];
   };
@@ -80,18 +85,19 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
       try { load(uid); } catch (error) { reset(); throw error; }
     }
     if (!state.date) state.timer.duration = getDefaultRestDuration();
-    state.active = true; state.exercise ||= exercise; state.date ||= new Date().toISOString().slice(0, 10);
+    const today = new Date();
+    const localDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    state.active = true; state.exercise ||= exercise; state.date ||= localDate;
     persist(); startTimer(); notify();
     document.dispatchEvent(new CustomEvent('gymjournal:training-start', { detail: { ...state } }));
   };
   const addSet = (values = {}) => {
-    const set = { id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, firestoreId: db.collection('workouts').doc().id, boundExercise: '', boundDate: '', weight: values.weight ?? '', repetitions: values.repetitions ?? '', rpe: values.rpe ?? '', startedAt: 0, phase: 'unsaved' };
+    const set = { id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, firestoreId: db.collection('workouts').doc().id, boundExercise: state.exercise || '', boundDate: state.date || '', weight: values.weight ?? '', repetitions: values.repetitions ?? '', rpe: values.rpe ?? '', startedAt: 0, phase: 'unsaved' };
     state.sets.push(set); scheduleSave(); return set;
   };
   const setExercise = (exercise) => {
-    if (state.sets.some((set) => set.boundExercise && set.boundExercise !== exercise)) throw new Error('Finish or leave this session before choosing a different exercise.');
     state.exercise = exercise;
-    state.sets.forEach((set) => { if (exercise && (set.weight !== '' || set.repetitions !== '')) { set.boundExercise ||= exercise; set.boundDate ||= state.date; } });
+    state.sets.forEach((set) => { if (exercise && !set.boundExercise) { set.boundExercise = exercise; set.boundDate ||= state.date; } });
     scheduleSave();
   };
   const updateSet = (id, patch) => {

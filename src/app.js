@@ -4,6 +4,8 @@ import "firebase/compat/firestore";
 import Chart from "chart.js/auto";
 import { firebaseConfig } from "./config/firebase-config.js";
 import { calculateWorkoutMetrics } from "./domain/workout-metrics.js";
+import { newestWorkouts, previousSession, workoutDayKey } from "./domain/workout-history.js";
+import { setupTabata } from "./tabata.js";
 import { buildMissingProfile } from "./domain/profile-fallback.js";
 import { showSuccessMessage, showErrorMessage } from "./ui/toast.js";
 import { createOnboarding } from "./ui/onboarding.js";
@@ -981,15 +983,15 @@ setupPwa();
       function setActiveButtons(containerDiv, rangeKey) { if (!containerDiv) return; containerDiv.querySelectorAll('.range-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.range === rangeKey)); }
       function setLinkSaving(buttonEl, isSaving, originalText) { if (!buttonEl) return; if (!buttonEl.dataset.originalText) buttonEl.dataset.originalText = originalText || buttonEl.textContent || 'Save'; buttonEl.disabled = Boolean(isSaving); if (isSaving) { buttonEl.textContent = 'Saving...'; buttonEl.classList.add('saving'); buttonEl.classList.remove('accent'); } else { buttonEl.textContent = buttonEl.dataset.originalText; buttonEl.classList.remove('saving'); buttonEl.classList.add('accent'); } }
       function getExerciseDisplayName(exerciseKey, allItems) { for (let i = allItems.length - 1; i >= 0; i--) { if (allItems[i].exerciseDisplay) return allItems[i].exerciseDisplay; } return clientSideExercisesMap.get(exerciseKey) || exerciseKey; }
-      function uniqueSortedDayKeys(items) { const set = new Set(); items.forEach((x) => set.add(getLocalDayKey(x.timestamp))); return Array.from(set).sort(); }
-      function buildDailySeries(items, reducerFn) { const dayMap = new Map(); items.forEach((item) => reducerFn(dayMap, getLocalDayKey(item.timestamp), item)); const sortedDays = Array.from(dayMap.keys()).sort(); return { labels: sortedDays.map((day) => new Date(`${day}T12:00:00`).toLocaleDateString('de-DE')), dataPoints: sortedDays.map((day) => parseFloat((dayMap.get(day) || 0).toFixed(2))), sortedDays }; }
+      function uniqueSortedDayKeys(items) { const set = new Set(); items.forEach((x) => set.add(workoutDayKey(x))); return Array.from(set).sort(); }
+      function buildDailySeries(items, reducerFn) { const dayMap = new Map(); items.forEach((item) => reducerFn(dayMap, workoutDayKey(item), item)); const sortedDays = Array.from(dayMap.keys()).sort(); return { labels: sortedDays.map((day) => new Date(`${day}T12:00:00`).toLocaleDateString('de-DE')), dataPoints: sortedDays.map((day) => parseFloat((dayMap.get(day) || 0).toFixed(2))), sortedDays }; }
       function buildDailyTooltipCallbacks(daySeriesMeta, labelPrefix) { return { title: (tooltipItems) => tooltipItems?.length ? tooltipItems[0].label : '', label: (ctx) => `${labelPrefix}: ${Number(ctx.parsed.y || 0).toFixed(2)}`, afterBody: (tooltipItems) => { if (!tooltipItems?.length) return []; const meta = daySeriesMeta[tooltipItems[0].dataIndex] || {}; return [`Sets: ${meta.sets || 0}`, `Reps: ${meta.reps || 0}`, `Max Weight: ${Number(meta.maxWeight || 0).toFixed(2)} kg`]; } }; }
       function buildSetLabels(itemsForDay) { return itemsForDay.map((item, idx) => `Set ${item.setNumber ? item.setNumber : String(idx+1)}`); }
       function buildSetTooltipCallbacks(itemsForDay, valueLabel) { return { title: (tooltipItems) => { const idx = tooltipItems?.length ? tooltipItems[0].dataIndex : 0; const item = itemsForDay[idx]; const sn = item?.setNumber ? item.setNumber : String(idx + 1); return `Set ${sn}`; }, label: (ctx) => { const item = itemsForDay[ctx.dataIndex] || {}; const val = ctx.parsed.y; return [`${valueLabel}: ${Number(val).toFixed(2)}`, `Reps: ${Number(item.repetitions || 0)}`, `RPE: ${item.rpe === 0 || item.rpe ? item.rpe : '—'}`, `Weight: ${Number(item.weight || 0)}`, `e1RM: ${Number(item.e1RM || 0)}`]; } }; }
       function sortSetsWithinDay(itemsForDay) { itemsForDay.sort((a,b) => { const an = parseInt(a.setNumber,10); const bn = parseInt(b.setNumber,10); const aNum = isFinite(an) ? an : 9999; const bNum = isFinite(bn) ? bn : 9999; if (aNum !== bNum) return aNum - bNum; return a.timestamp - b.timestamp; }); }
       function setSetsMetaLabels(selectedDayKey, latestDayKey) { setsSelectedDayLabel.textContent = selectedDayKey ? formatDayKeyDE(selectedDayKey) : '—'; setsLatestDayLabel.textContent = latestDayKey ? formatDayKeyDE(latestDayKey) : '—'; }
       function populateSetsDaySelect(allItems, preferredDayKey = null) { setsDaySelect.innerHTML = ''; const dayKeys = uniqueSortedDayKeys(allItems); if (!dayKeys.length) { const opt = document.createElement('option'); opt.value=''; opt.textContent='— No days —'; setsDaySelect.appendChild(opt); return { dayKeys, latestDayKey: null }; } dayKeys.forEach((dayKey) => { const opt = document.createElement('option'); opt.value=dayKey; opt.textContent=formatDayKeyDE(dayKey); setsDaySelect.appendChild(opt); }); const latestDayKey = dayKeys[dayKeys.length - 1]; setsDaySelect.value = preferredDayKey && dayKeys.includes(preferredDayKey) ? preferredDayKey : latestDayKey; return { dayKeys, latestDayKey }; }
-      function getItemsForDay(allItems, dayKey) { return allItems.filter((item) => getLocalDayKey(item.timestamp) === dayKey); }
+      function getItemsForDay(allItems, dayKey) { return allItems.filter((item) => workoutDayKey(item) === dayKey); }
 
       let drawerPreviousFocus = null;
       let previousBodyOverflow = '';
@@ -1075,9 +1077,10 @@ setupPwa();
       function clearChartsForLoggedOutState() { destroyChartGroup('overall'); destroyChartGroup('progress'); destroyChartGroup('sets'); setsSelectedDayLabel.textContent='—'; setsLatestDayLabel.textContent='—'; }
       function updateSyncedExerciseInputs(displayName) { progressExerciseSearch.value = displayName || ''; setsExerciseSearch.value = displayName || ''; }
       function resolveCreateExerciseFromUI() { const rawInput = createExerciseSearch.value.trim(); const exactKey = findExerciseKeyByDisplayName(rawInput); if (exactKey) return { exerciseKey: exactKey, exerciseDisplay: getExerciseDisplayNameFromKey(exactKey), isExisting: true }; return { exerciseKey: normalizeExerciseInput(rawInput), exerciseDisplay: toTitleCase(rawInput), isExisting: false }; }
-      function hasCreateRequiredValues() { return createExerciseSearch.value.trim() !== '' && createRepetitionsInput.value.trim() !== '' && createWeightInput.value.trim() !== '' && createRpeInput.value.trim() !== ''; }
-      function validateCreateRequiredValues() { if (!hasCreateRequiredValues()) { showCreateInlineMessage('Please enter all values before saving.'); showErrorMessage('Please enter all values before saving.'); return false; } clearCreateInlineMessage(); return true; }
-      function validateEditRequiredValues() { if (editExerciseInput.value.trim() === '' || editRepsInput.value.trim() === '' || editWeightInput.value.trim() === '' || editRpeInput.value.trim() === '') { showErrorMessage('Please enter all values before saving.'); return false; } return true; }
+      function hasCreateRequiredValues() { return createExerciseSearch.value.trim() !== '' && createRepetitionsInput.value.trim() !== '' && createWeightInput.value.trim() !== ''; }
+      function validOptionalRpe(input) { return input.value.trim() === '' || (Number.isFinite(Number(input.value)) && Number(input.value) >= 0 && Number(input.value) <= 10); }
+      function validateCreateRequiredValues() { if (!hasCreateRequiredValues()) { showCreateInlineMessage('Please enter all values before saving.'); showErrorMessage('Please enter all values before saving.'); return false; } if (!validOptionalRpe(createRpeInput)) { showErrorMessage('RPE must be between 0 and 10.'); return false; } clearCreateInlineMessage(); return true; }
+      function validateEditRequiredValues() { if (editExerciseInput.value.trim() === '' || editRepsInput.value.trim() === '' || editWeightInput.value.trim() === '') { showErrorMessage('Please enter all values before saving.'); return false; } if (!validOptionalRpe(editRpeInput)) { showErrorMessage('RPE must be between 0 and 10.'); return false; } return true; }
 
       // ============================
       // Data loading
@@ -1100,7 +1103,7 @@ setupPwa();
           const data = doc.data();
           const timestamp = tsToDate(data.timestamp);
           if (timestamp instanceof Date && !isNaN(timestamp)) {
-            cachedAllWorkouts.push({ id: doc.id, timestamp, exercise: data.exercise || '', exerciseDisplay: data.exerciseDisplay || null, intensityVolume: data.intensityVolume || 0, setNumber: data.setNumber || '', repetitions: data.repetitions || 0, weight: data.weight || 0, rpe: data.rpe, e1RM: data.e1RM || 0, setType:data.setType||'normal', groupId:data.groupId||null, groupPosition:data.groupPosition||null });
+            cachedAllWorkouts.push({ id: doc.id, timestamp, dayKey: data.dayKey || null, exercise: data.exercise || '', exerciseDisplay: data.exerciseDisplay || null, intensityVolume: data.intensityVolume || 0, setNumber: data.setNumber || '', repetitions: data.repetitions || 0, weight: data.weight || 0, rpe: data.rpe, e1RM: data.e1RM || 0, setType:data.setType||'normal', groupId:data.groupId||null, groupPosition:data.groupPosition||null });
           }
         });
       }
@@ -1108,19 +1111,19 @@ setupPwa();
         if (cachedUserId === userId && cachedAllWorkouts.length) return cachedAllWorkouts.filter((item) => item.exercise === exerciseKey);
         const snapshot = await db.collection('workouts').where('userId','==',userId).where('exercise','==',exerciseKey).orderBy('timestamp','asc').get();
         const items = [];
-        snapshot.forEach((doc) => { const data = doc.data(); items.push({ timestamp: tsToDate(data.timestamp), setNumber: data.setNumber || '', intensityVolume: data.intensityVolume || 0, weight: data.weight || 0, repetitions: data.repetitions || 0, rpe: data.rpe, e1RM: data.e1RM || 0, exerciseDisplay: data.exerciseDisplay || null }); });
+        snapshot.forEach((doc) => { const data = doc.data(); items.push({ id: doc.id, timestamp: tsToDate(data.timestamp), dayKey: data.dayKey || null, setNumber: data.setNumber || '', intensityVolume: data.intensityVolume || 0, weight: data.weight || 0, repetitions: data.repetitions || 0, rpe: data.rpe, e1RM: data.e1RM || 0, exerciseDisplay: data.exerciseDisplay || null }); });
         return items.filter((item) => item.timestamp instanceof Date && !isNaN(item.timestamp));
       }
       function renderExerciseLog() {
         const list = document.getElementById('exerciseLogList');
         if (!list) return;
         list.innerHTML = '';
-        const items = cachedAllWorkouts.slice().reverse();
+        const items = newestWorkouts(cachedAllWorkouts);
         if (!items.length) { list.innerHTML = '<li class="exercise-row">No entries yet.</li>'; return; }
         items.forEach((item) => {
           const row = document.createElement('li'); row.className = 'exercise-log-row';
           const content = document.createElement('div'); content.className = 'exercise-log-content';
-          const date = document.createElement('div'); date.className = 'exercise-log-date'; date.textContent = formatDayKeyDE(getLocalDayKey(item.timestamp));
+          const date = document.createElement('div'); date.className = 'exercise-log-date'; date.textContent = formatDayKeyDE(workoutDayKey(item));
           const name = document.createElement('div'); name.className = 'exercise-log-name'; name.textContent = (item.exerciseDisplay || item.exercise).toUpperCase();
           const meta = document.createElement('div'); meta.className = 'exercise-log-meta'; meta.textContent = `${item.repetitions} reps × ${item.weight} kg`;
           const header = document.createElement('div'); header.className = 'exercise-log-header'; header.append(date, name); content.append(header, meta);
@@ -1136,7 +1139,7 @@ setupPwa();
       function renderOverallChart(overallItems) {
         destroyChartGroup('overall');
         const dayMap = new Map();
-        overallItems.forEach((item) => { const dayKey = getLocalDayKey(item.timestamp); dayMap.set(dayKey, (dayMap.get(dayKey) || 0) + Number(item.intensityVolume || 0)); });
+        overallItems.forEach((item) => { const dayKey = workoutDayKey(item); dayMap.set(dayKey, (dayMap.get(dayKey) || 0) + Number(item.intensityVolume || 0)); });
         const sortedDays = Array.from(dayMap.keys()).sort();
         if (!sortedDays.length) return false;
         const labels = sortedDays.map((day) => new Date(`${day}T12:00:00`).toLocaleDateString('de-DE'));
@@ -1155,7 +1158,7 @@ setupPwa();
         const rows = [];
         for (const [exerciseKey, exerciseItems] of byExercise.entries()) {
           const exDayMap = new Map();
-          exerciseItems.forEach((item) => { const dayKey = getLocalDayKey(item.timestamp); if (!exDayMap.has(dayKey)) exDayMap.set(dayKey, { sumIV: 0, sets: 0 }); const value = exDayMap.get(dayKey); value.sumIV += Number(item.intensityVolume || 0); value.sets += 1; });
+          exerciseItems.forEach((item) => { const dayKey = workoutDayKey(item); if (!exDayMap.has(dayKey)) exDayMap.set(dayKey, { sumIV: 0, sets: 0 }); const value = exDayMap.get(dayKey); value.sumIV += Number(item.intensityVolume || 0); value.sets += 1; });
           const exDays = Array.from(exDayMap.keys()).sort();
           const oldestObj = exDays.length ? exDayMap.get(exDays[0]) : null;
           const newestObj = exDays.length ? exDayMap.get(exDays[exDays.length - 1]) : null;
@@ -1197,7 +1200,7 @@ setupPwa();
           const displayName = getExerciseDisplayName(exerciseKey, allItems);
           updateSyncedExerciseInputs(displayName);
           const dayMetaMap = new Map();
-          items.forEach((item) => { const dayKey = getLocalDayKey(item.timestamp); if (!dayMetaMap.has(dayKey)) dayMetaMap.set(dayKey, { sets: 0, reps: 0, maxWeight: 0 }); const meta = dayMetaMap.get(dayKey); meta.sets += 1; meta.reps += Number(item.repetitions || 0); meta.maxWeight = Math.max(meta.maxWeight, Number(item.weight || 0)); });
+          items.forEach((item) => { const dayKey = workoutDayKey(item); if (!dayMetaMap.has(dayKey)) dayMetaMap.set(dayKey, { sets: 0, reps: 0, maxWeight: 0 }); const meta = dayMetaMap.get(dayKey); meta.sets += 1; meta.reps += Number(item.repetitions || 0); meta.maxWeight = Math.max(meta.maxWeight, Number(item.weight || 0)); });
           chartConfigs.progress.forEach((config) => {
             const series = buildDailySeries(items, config.reducer);
             const daySeriesMeta = series.sortedDays.map((dayKey) => dayMetaMap.get(dayKey));
@@ -1520,7 +1523,7 @@ setupPwa();
       }
       async function saveEditedWorkout() {
         if (!editWorkoutId || editSaveButton.disabled || !validateEditRequiredValues()) return;
-        const repetitions=Number(editRepsInput.value), weight=Number(editWeightInput.value), rpe=Number(editRpeInput.value);
+        const repetitions=Number(editRepsInput.value), weight=Number(editWeightInput.value), rpe=editRpeInput.value.trim() === '' ? null : Number(editRpeInput.value);
         try {
           const { e1RM, intensityVolume }=calculateWorkoutMetrics({repetitions,weight,rpe});
           editSaveButton.disabled=true;
@@ -1546,29 +1549,29 @@ setupPwa();
       function renderTrainingMode(state) {
        if (!trainingSetList) return;
        const exerciseOptions = Array.from(clientSideExercisesMap.entries()).sort((a, b) => a[1].localeCompare(b[1]));
-       trainingModeExercise.innerHTML = '<option value="">Select an exercise</option>' + exerciseOptions.map(([key, name]) => `<option value="${key}">${name}</option>`).join('');
+       trainingModeExercise.replaceChildren(new Option('Select an exercise', ''));
+       exerciseOptions.forEach(([key, name]) => trainingModeExercise.add(new Option(name, key)));
        trainingModeExercise.value = state.exercise || '';
-       trainingModeExercise.disabled = state.sets.some((set) => Boolean(set.boundExercise || set.confirmed || set.pending));
        trainingModeExercise.onchange = () => { try { trainingMode.setExercise(trainingModeExercise.value); } catch (error) { showErrorMessage(error.message); } renderTrainingMode(state); };
-       trainingModeDate.textContent = state.date || new Date().toISOString().slice(0, 10);
-       const previous = state.exercise ? cachedAllWorkouts.filter((item) => item.exercise === state.exercise && item.dayKey !== state.date).sort((a, b) => b.timestamp - a.timestamp) : [];
-       const previousDay = previous.length ? getLocalDayKey(previous[0].timestamp) : '';
-       const previousSets = previous.filter((item) => getLocalDayKey(item.timestamp) === previousDay).slice().sort((a, b) => Number(a.setNumber) - Number(b.setNumber));
+       trainingModeDate.textContent = state.date || getLocalDayKey();
+       const previousSets = state.exercise ? previousSession(cachedAllWorkouts, state.exercise, state.date) : [];
+       const visibleSets = state.sets.filter((set) => (set.boundExercise || state.exercise) === state.exercise);
        previousSessionCard.hidden = !previousSets.length;
        previousSessionCard.innerHTML = previousSets.length ? `<strong>Last session</strong><span>${previousSets.map((item) => `${item.weight} kg × ${item.repetitions}`).join(' · ')}</span>` : '';
        const suggestion = previousSets[0];
        suggestedSetCard.hidden = !suggestion;
        suggestedSetCard.innerHTML = suggestion ? `<strong>Suggestion</strong><span>${suggestion.weight} kg × ${suggestion.repetitions}</span><button type="button" id="useTrainingSuggestion">Use suggestion</button>` : '';
-       suggestedSetCard.querySelector('#useTrainingSuggestion')?.addEventListener('click', () => { const set = state.sets[state.sets.length - 1] || trainingMode.addSet(); trainingMode.updateSet(set.id, { weight: suggestion.weight, repetitions: suggestion.repetitions }); renderTrainingMode(state); });
+       suggestedSetCard.querySelector('#useTrainingSuggestion')?.addEventListener('click', () => { const last = visibleSets[visibleSets.length - 1]; const set = last && !last.confirmed && !last.pending ? last : trainingMode.addSet(); trainingMode.updateSet(set.id, { weight: suggestion.weight, repetitions: suggestion.repetitions }); renderTrainingMode(state); });
        trainingSetList.innerHTML = '';
-       state.sets.forEach((set, index) => {
+       visibleSets.forEach((set, index) => {
         const row = document.createElement('div'); row.className = 'training-set-row';
         row.dataset.setId = set.id;
-        row.innerHTML = `<span class="training-set-number">${index + 1}</span><input class="training-set-weight" type="number" inputmode="decimal" placeholder="kg" aria-label="Set ${index + 1} weight"><input class="training-set-reps" type="number" inputmode="numeric" placeholder="reps" aria-label="Set ${index + 1} repetitions"><span class="training-set-status" aria-live="polite"></span>`;
-        const [weight, reps] = row.querySelectorAll('input');
-        weight.value = set.weight; reps.value = set.repetitions;
+        row.innerHTML = `<span class="training-set-number">${index + 1}</span><input class="training-set-weight" type="number" inputmode="decimal" min="0" placeholder="kg" aria-label="Set ${index + 1} weight"><input class="training-set-reps" type="number" inputmode="numeric" min="1" placeholder="reps" aria-label="Set ${index + 1} repetitions"><input class="training-set-rpe" type="number" inputmode="decimal" min="0" max="10" step="any" placeholder="RPE" aria-label="Set ${index + 1} RPE, optional"><span class="training-set-status" aria-live="polite"></span>`;
+        const [weight, reps, rpe] = row.querySelectorAll('input');
+        weight.value = set.weight; reps.value = set.repetitions; rpe.value = set.rpe ?? '';
         weight.addEventListener('input', () => trainingMode.updateSet(set.id, { weight: weight.value }));
         reps.addEventListener('input', () => trainingMode.updateSet(set.id, { repetitions: reps.value }));
+        rpe.addEventListener('input', () => trainingMode.updateSet(set.id, { rpe: rpe.value }));
         row.querySelector('.training-set-status').textContent = trainingMode.status(set);
         const exerciseLabel = document.createElement('span');
         exerciseLabel.className = 'training-set-exercise';
@@ -1586,7 +1589,7 @@ setupPwa();
         }
         trainingSetList.appendChild(row);
        });
-       if (!state.sets.length) trainingSetList.innerHTML = '<div class="empty-state"><strong>Add your first set</strong><span>Enter weight or repetitions first. Partial sets remain visible until completed.</span></div>';
+       if (!visibleSets.length) trainingSetList.innerHTML = '<div class="empty-state"><strong>Add your first set</strong><span>Enter weight or repetitions first. Partial sets remain visible until completed.</span></div>';
       }
       async function prepareTrainingSet({ uid, snapshot, kind }) {
        if (kind !== 'create') return undefined;
@@ -1601,12 +1604,12 @@ setupPwa();
         await db.runTransaction(async (transaction) => {
           const existing = await transaction.get(ref);
           const data = existing.data(), expected = set.confirmed;
-          if (!existing.exists || !expected || data.userId !== uid || data.exercise !== expected.exercise || data.dayKey !== expected.date || data.weight !== expected.weight || data.repetitions !== expected.repetitions || (data.rpe ?? 0) !== expected.rpe) throw Object.assign(new Error('This set changed in the workout editor. Check history before discarding this draft row.'), { code: 'conflict' });
+          if (!existing.exists || !expected || data.userId !== uid || data.exercise !== expected.exercise || data.dayKey !== expected.date || data.weight !== expected.weight || data.repetitions !== expected.repetitions || (data.rpe ?? null) !== (expected.rpe ?? null)) throw Object.assign(new Error('This set changed in the workout editor. Check history before discarding this draft row.'), { code: 'conflict' });
           if (auth.currentUser?.uid !== uid) throw Object.assign(new Error('The signed-in account changed.'), { beforeWrite: true });
           transaction.update(ref, { repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
         });
        } else {
-        await ref.set({ userId: uid, exercise, exerciseDisplay: getExerciseDisplayNameFromKey(exercise), repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, setNumber: prepared, dayKey: date, timestamp: firebase.firestore.Timestamp.fromDate(new Date(`${date}T12:00:00`)), setType: 'normal', groupId: null, groupPosition: null, trainingMode: true, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+        await ref.set({ userId: uid, exercise, exerciseDisplay: getExerciseDisplayNameFromKey(exercise), repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, setNumber: prepared, dayKey: date, timestamp: firebase.firestore.Timestamp.fromDate(new Date(set.startedAt || Date.now())), setType: 'normal', groupId: null, groupPosition: null, trainingMode: true, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
        }
        if (auth.currentUser?.uid === uid) refreshWorkoutCache(uid).then(() => { if (auth.currentUser?.uid === uid) renderOverallChartAndExercisesList(); }).catch(() => { if (auth.currentUser?.uid === uid) showErrorMessage('Workout saved, but the display could not refresh.'); });
       }
@@ -1615,11 +1618,10 @@ setupPwa();
        const document = result.docs.find((item) => item.id === set.firestoreId);
        if (!document) return false;
        const data = document.data();
-       return data.exercise === snapshot.exercise && data.dayKey === snapshot.date && data.weight === snapshot.weight && data.repetitions === snapshot.repetitions && (data.rpe ?? 0) === snapshot.rpe;
+       return data.exercise === snapshot.exercise && data.dayKey === snapshot.date && data.weight === snapshot.weight && data.repetitions === snapshot.repetitions && (data.rpe ?? null) === (snapshot.rpe ?? null);
       }
       function updateTrainingStatus(state) {
        if (!trainingMode) return;
-       trainingModeExercise.disabled = state.sets.some((set) => Boolean(set.boundExercise || set.confirmed || set.pending));
        let needsRender = false;
        state.sets.forEach((set) => {
         const row = [...trainingSetList.querySelectorAll('.training-set-row')].find((item) => item.dataset.setId === set.id);
@@ -1874,7 +1876,8 @@ setupPwa();
       menuButton.addEventListener('click', () => drawer.classList.contains('open') ? closeDrawer() : openDrawer());
       closeDrawerBtn.addEventListener('click', closeDrawer);
       overlay.addEventListener('click', closeDrawer);
-      menuStartWorkout.addEventListener('click', () => { closeDrawer(); startTrainingModeButton.click(); });
+      setupTabata({ open: (sheet) => { closeDrawer(); openBottomSheet(sheet); }, close: closeBottomSheet });
+ menuStartWorkout.addEventListener('click', () => { closeDrawer(); startTrainingModeButton.click(); });
       menuTraining.addEventListener('click', () => { activateTab('training'); closeDrawer(); });
       menuProgress.addEventListener('click', () => { activateTab('progress'); closeDrawer(); });
       menuSets.addEventListener('click', () => { activateTab('sets'); closeDrawer(); });
@@ -2130,7 +2133,7 @@ setupPwa();
       function fKg(value, decimals = 1) { const n = Number(value || 0); return isFinite(n) && n > 0 ? `${fNumber(n, decimals)} kg` : '—'; }
       function getLastWorkoutEntry() { return cachedAllWorkouts.length ? cachedAllWorkouts.slice().sort((a,b)=>b.timestamp-a.timestamp)[0] : null; }
       function useLastWorkoutEntry() { const last = getLastWorkoutEntry(); if (!last) { showCreateInlineMessage('No previous entry available yet.'); return; } createExerciseSearch.value = last.exerciseDisplay || getExerciseDisplayNameFromKey(last.exercise) || last.exercise || ''; createRepetitionsInput.value = last.repetitions || ''; createWeightInput.value = last.weight || ''; createRpeInput.value = last.rpe === 0 || last.rpe ? last.rpe : ''; activeExerciseKey = last.exercise || activeExerciseKey; clearCreateInlineMessage(); }
-      function getProgressPercent(items) { const map = new Map(); items.forEach(item => { const d=getLocalDayKey(item.timestamp); if (!map.has(d)) map.set(d,{iv:0,sets:0}); const v=map.get(d); v.iv += Number(item.intensityVolume||0); v.sets += 1; }); const days=Array.from(map.keys()).sort(); if (days.length < 2) return null; const first=map.get(days[0]); const last=map.get(days[days.length-1]); const firstAvg=first.sets ? first.iv/first.sets : 0; const lastAvg=last.sets ? last.iv/last.sets : 0; return firstAvg ? ((lastAvg-firstAvg)/firstAvg)*100 : null; }
+      function getProgressPercent(items) { const map = new Map(); items.forEach(item => { const d=workoutDayKey(item); if (!map.has(d)) map.set(d,{iv:0,sets:0}); const v=map.get(d); v.iv += Number(item.intensityVolume||0); v.sets += 1; }); const days=Array.from(map.keys()).sort(); if (days.length < 2) return null; const first=map.get(days[0]); const last=map.get(days[days.length-1]); const firstAvg=first.sets ? first.iv/first.sets : 0; const lastAvg=last.sets ? last.iv/last.sets : 0; return firstAvg ? ((lastAvg-firstAvg)/firstAvg)*100 : null; }
       function updateFeatureProgress() { if (!featureDom.progressValue) return; const items = auth.currentUser ? filterByRange(cachedAllWorkouts, activeRangeTraining) : []; const progress = getProgressPercent(items); featureDom.progressValue.classList.remove('pos','neg'); if (progress === null || !isFinite(progress)) { featureDom.progressValue.textContent='—'; featureDom.progressDescription.textContent='Add entries on at least two different days to calculate your progress.'; return; } const r=Math.round(progress); featureDom.progressValue.textContent=`${r>0?'+':''}${r}%`; featureDom.progressValue.classList.add(r>=0?'pos':'neg'); featureDom.progressDescription.textContent='Change from your first to your latest training day in the selected range.'; }
       function buildRecordRows() { const map=new Map(); cachedAllWorkouts.forEach(item => { if (!item.exercise) return; const row=map.get(item.exercise) || { key:item.exercise, name:item.exerciseDisplay || getExerciseDisplayNameFromKey(item.exercise), maxWeight:0, maxE1RM:0, lastDate:null }; const w=Number(item.weight||0), e=Number(item.e1RM||0); if (w>row.maxWeight) row.maxWeight=w; if (e>row.maxE1RM) row.maxE1RM=e; if (!row.lastDate || item.timestamp>row.lastDate) row.lastDate=item.timestamp; if (item.exerciseDisplay) row.name=item.exerciseDisplay; map.set(item.exercise,row); }); return Array.from(map.values()).map(r => ({...r, ratio:r.maxE1RM>0?(r.maxWeight/r.maxE1RM)*100:null})); }
       function renderFeatureRecords() { if (!featureDom.recordsList) return; const q=(featureDom.recordsSearch?.value||'').toLowerCase().trim(); let rows=buildRecordRows(); if (q) rows=rows.filter(r => String(r.name||'').toLowerCase().includes(q)); const mode=featureState.recordsSort; rows.sort((a,b)=>{ const an=a.name||'', bn=b.name||''; if(mode==='alpha_asc') return an.localeCompare(bn); if(mode==='alpha_desc') return bn.localeCompare(an); if(mode==='weight_asc') return a.maxWeight-b.maxWeight||an.localeCompare(bn); if(mode==='weight_desc') return b.maxWeight-a.maxWeight||an.localeCompare(bn); if(mode==='e1rm_asc') return a.maxE1RM-b.maxE1RM||an.localeCompare(bn); return b.maxE1RM-a.maxE1RM||an.localeCompare(bn); }); featureDom.recordsList.innerHTML=''; if(!rows.length){ featureDom.recordsList.innerHTML='<li class="record-row"><div class="record-main"><div class="record-name">No records found.</div><div class="record-meta">Create workout entries to see personal records.</div></div></li>'; return;} rows.forEach(r=>{ const li=document.createElement('li'); li.className='record-row'; const ratio=r.ratio===null?'—':`${Math.round(r.ratio)}%`; li.innerHTML=`<div class="record-main"><div class="record-name">${r.name||r.key}</div><div class="record-meta">Latest entry: ${r.lastDate?formatDayKeyDE(getLocalDayKey(r.lastDate)):'—'}</div></div><div class="record-values"><div class="record-value-block"><span class="record-value-label">Weight</span><span class="record-value-number">${fKg(r.maxWeight,1)}</span></div><div class="record-value-block"><span class="record-value-label">e1RM</span><span class="record-value-number">${fKg(r.maxE1RM,1)}</span></div><div class="record-value-block"><span class="record-value-label">Ratio</span><span class="record-value-number">${ratio}</span></div></div>`; featureDom.recordsList.appendChild(li); }); }
