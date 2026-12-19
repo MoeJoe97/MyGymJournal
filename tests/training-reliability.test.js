@@ -355,6 +355,19 @@ test('new sets default to RPE 8, preserve explicit zero and explicit null', asyn
   assert.equal(h.writes.at(-1).snapshot.rpe, null); h.mode.reset();
 });
 
+test('authenticated initialization does not reference removed workout suggestion elements', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  for (const removedElement of ['previousSessionCard', 'suggestedSetCard']) {
+    assert.doesNotMatch(app, new RegExp(`\\b${removedElement}\\b`));
+    assert.doesNotMatch(html, new RegExp(`\\bid=["']${removedElement}["']`));
+  }
+  assert.match(app, /trainingMode\?\.reset\(\)/);
+  assert.match(app, /await syncUiForAuthenticatedUser\(user\)/);
+  assert.match(app, /Use previous set values/);
+  assert.match(app, /previousSets\[setPosition - 1\]/);
+});
+
 test('empty selected exercises are kept in a recovered draft without creating sets', async () => {
   const h = harness(); h.mode.start(); h.mode.setExercise('new-lift');
   await h.mode.leave(); h.mode.reset(); h.mode.start();

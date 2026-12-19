@@ -2170,7 +2170,7 @@ setupPwa();
         editWorkoutId = null;
         editWorkoutModal.classList.remove('open'); hideElementForA11y(editWorkoutModal);
         [editExerciseInput, editRepsInput, editWeightInput, editRpeInput, createExerciseSearch, createRepetitionsInput, createWeightInput, createRpeInput, exerciseSearchInput, progressExerciseSearch, setsExerciseSearch].forEach((input) => { input.value = ''; });
-        advancedSetRows.innerHTML = ''; trainingSetList.innerHTML = ''; previousSessionCard.innerHTML = ''; suggestedSetCard.innerHTML = '';
+        advancedSetRows.innerHTML = ''; trainingSetList.innerHTML = '';
         featureState.bodyWeights = [];
         ['personalRecordsList', 'statisticsMetricGrid', 'statisticsList', 'weightEntriesList', 'exerciseLogList', 'createExerciseList', 'progressExerciseList', 'setsExerciseList'].forEach((id) => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
         const weightModal = document.getElementById('weightEntryModal'); if (weightModal) { weightModal.classList.remove('open'); weightModal.style.display = 'none'; hideElementForA11y(weightModal); }
