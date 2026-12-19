@@ -8,6 +8,7 @@ import { newestWorkouts, previousSession, workoutDayKey } from "./domain/workout
 import { setupTabata } from "./tabata.js";
 import { buildMissingProfile } from "./domain/profile-fallback.js";
 import { showSuccessMessage, showErrorMessage } from "./ui/toast.js";
+import { attachSheetSwipeToClose } from "./ui/sheet-gesture.js";
 import { createOnboarding } from "./ui/onboarding.js";
 import "./ui/onboarding.css";
 import "./pwa.css";
@@ -2153,7 +2154,6 @@ setupPwa();
         }
       });
 
-      function attachSheetSwipeToClose(sheetEl, closeFn) { let startY = null; sheetEl.addEventListener('touchstart', (e) => { startY = e.touches[0].clientY; }); sheetEl.addEventListener('touchmove', (e) => { if (startY === null) return; const deltaY = e.touches[0].clientY - startY; if (deltaY > 80) { closeFn(); startY = null; } }); sheetEl.addEventListener('touchend', () => { startY = null; }); }
       attachSheetSwipeToClose(exerciseLogSheet, closeExerciseLogSheet);
       attachSheetSwipeToClose(accountSheet, closeAccountSheet);
 

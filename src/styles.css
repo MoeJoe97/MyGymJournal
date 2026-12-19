@@ -1215,6 +1215,7 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
 .sheet-body {
   flex: 1;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 20px var(--gutter) calc(40px + env(safe-area-inset-bottom));
 }
 /* Center + constrain sheet content on wider viewports */
