@@ -46,6 +46,34 @@ test('phase callbacks respect sound configuration and reset clears progress', ()
   timer.refresh(); assert.equal(changes.at(-1).sound, true);
 });
 
+test('countdown beeps once at 3, 2, and 1 seconds for each active phase', () => {
+  let now = 0; const countdown = [], phases = [];
+  const timer = createTabata({ now: () => now, onCountdown: (view) => countdown.push([view.phase, view.remaining]), onPhase: (view) => phases.push(view.phase) });
+  timer.start({ work: 5, rest: 5, rounds: 2, sound: true });
+  now = 2000; timer.refresh(); timer.refresh(); now = 3000; timer.refresh(); now = 4000; timer.refresh();
+  assert.deepEqual(countdown, [['Work', 3], ['Work', 2], ['Work', 1]]);
+  now = 5000; timer.refresh(); assert.deepEqual(phases, ['Rest']);
+  now = 7000; timer.refresh(); now = 8000; timer.refresh(); now = 9000; timer.refresh();
+  assert.deepEqual(countdown.slice(-3), [['Rest', 3], ['Rest', 2], ['Rest', 1]]);
+  now = 10000; assert.equal(timer.refresh().phase, 'Work');
+  now = 15000; assert.equal(timer.refresh().phase, 'Complete');
+  assert.equal(phases.at(-1), 'Complete');
+});
+
+test('countdown respects pause, disabled sound, and background resume without replay', () => {
+  let now = 0; const countdown = [];
+  const timer = createTabata({ now: () => now, onCountdown: (view) => countdown.push(view.remaining) });
+  timer.start({ work: 8, rest: 2, rounds: 1, sound: true });
+  now = 5000; timer.refresh(); assert.deepEqual(countdown, [3]);
+  timer.pause(); now = 15000; timer.refresh(); assert.deepEqual(countdown, [3]);
+  timer.resume(); timer.refresh(); assert.deepEqual(countdown, [3]);
+  now = 16000; timer.refresh({ suppressCountdown: true });
+  timer.refresh(); assert.deepEqual(countdown, [3]);
+  timer.reset(); now = 20000; timer.start({ work: 4, rest: 1, rounds: 1, sound: false });
+  now = 21000; timer.refresh(); now = 22000; timer.refresh(); now = 23000; timer.refresh();
+  assert.deepEqual(countdown, [3]);
+});
+
 test('timer rejects invalid settings', () => {
   const timer = createTabata();
   assert.throws(() => timer.start({ work: 0, rest: 10, rounds: 8 }), /whole seconds/);
