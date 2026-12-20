@@ -1098,12 +1098,28 @@ setupPwa();
           const actions = document.createElement('div'); actions.className = 'actions confirmation-actions';
           const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'link-btn muted'; cancel.textContent = cancelLabel; cancel.dataset.close = 'true';
           const confirm = document.createElement('button'); confirm.type = 'button'; confirm.className = destructive ? 'link-btn danger confirmation-destructive' : 'link-btn accent'; confirm.textContent = confirmLabel;
-          actions.append(cancel, confirm); panel.append(heading, message, actions); modal.append(overlay, panel); document.body.appendChild(modal);
+          actions.append(cancel, confirm); panel.append(heading, message, actions); modal.append(overlay, panel);
+          const backgroundState = [...document.body.children].map((element) => ({
+            element,
+            inert: element.inert,
+            ariaHidden: element.getAttribute('aria-hidden'),
+          }));
+          document.body.appendChild(modal);
+          backgroundState.forEach(({ element }) => {
+            element.inert = true;
+            element.setAttribute('aria-hidden', 'true');
+          });
           showElementForA11y(modal);
           let settled = false;
           const finish = (accepted) => {
             if (settled) return;
-            settled = true; modal.remove();
+            settled = true;
+            modal.remove();
+            backgroundState.forEach(({ element, inert, ariaHidden }) => {
+              element.inert = inert;
+              if (ariaHidden === null) element.removeAttribute('aria-hidden');
+              else element.setAttribute('aria-hidden', ariaHidden);
+            });
             if (returnFocus?.isConnected) requestAnimationFrame(() => returnFocus.focus());
             resolve(accepted);
           };
@@ -2608,8 +2624,10 @@ setupPwa();
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `mygymjournal-data-${new Date().toISOString().slice(0,10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 0); showSuccessMessage('Your data export was downloaded.');
        } catch (error) { console.error('[privacy] export failed', error?.code || 'unknown'); showErrorMessage('Could not export your data. Please try again.'); }
       }
+      let clearLocalDataConfirmationPending = false;
       async function clearLocalDataForCurrentUser() {
-       const uid = auth.currentUser?.uid; if (!uid) return;
+       const uid = auth.currentUser?.uid; if (!uid || clearLocalDataConfirmationPending) return;
+       clearLocalDataConfirmationPending = true;
        let release;
        try {
         release = await acquireWorkoutLock(uid);
@@ -2622,7 +2640,7 @@ setupPwa();
           await clearMyGymJournalLocalData(uid);
           syncRestDurationControls(); openAccountSheet(); showSuccessMessage('Local MyGymJournal data cleared.');
         }
-       } catch (error) { showErrorMessage(error.message); } finally { release?.(); }
+       } catch (error) { showErrorMessage(error.message); } finally { release?.(); clearLocalDataConfirmationPending = false; }
       }
 
       // Override account deletion cleanup to include body weight entries as well.

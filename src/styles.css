@@ -910,7 +910,7 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
 .modal-close:hover {
   color: var(--text);
 }
-.confirmation-modal { z-index: 110; }
+.confirmation-modal { z-index: 6000 !important; }
 .confirmation-panel {
   max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow-y: auto;
