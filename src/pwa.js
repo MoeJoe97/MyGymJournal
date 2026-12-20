@@ -1,4 +1,8 @@
+import { Capacitor } from '@capacitor/core';
+
 export function setupPwa({ onUpdate } = {}) {
+  if (Capacitor.isNativePlatform()) return;
+
   let deferredInstallPrompt = null;
   let registrationRef = null;
   let refreshing = false;
