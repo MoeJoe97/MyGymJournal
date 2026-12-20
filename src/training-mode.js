@@ -3,7 +3,7 @@ export function getDefaultRestDuration() {
   return [60, 90, 120, 180].includes(duration) ? duration : 90;
 }
 
-export function createTrainingMode({ db, auth, getExercises, getPreviousSession, calculateMetrics, prepareSet = async () => undefined, saveSet, reconcileSet, onChange, onError }) {
+export function createTrainingMode({ db, auth, storage = null, getExercises, getPreviousSession, calculateMetrics, prepareSet = async () => undefined, saveSet, reconcileSet, onChange, onError }) {
   const emptyState = () => ({ active: false, exercise: '', exercises: [], date: '', sets: [], timer: { startedAt: 0, duration: 90, paused: false, pausedAt: 0, elapsedBeforePause: 0 } });
   const state = emptyState();
   let owner = null;
@@ -11,16 +11,38 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
   let autosaveTimer = null;
   let timerId = null;
   let saving = null;
+  let storageQueue = Promise.resolve();
+  let storageFailure = null;
   const key = (uid) => `gymJournal:trainingDraft:${uid}`;
   const current = (uid, token) => owner === uid && generation === token && auth.currentUser?.uid === uid;
   const notify = () => onChange?.(state);
+  const report = (error) => { onError?.(error); notify(); };
   const persist = () => {
     if (!owner || auth.currentUser?.uid !== owner) throw new Error('The signed-in account changed. Your draft was not saved.');
-    try { localStorage.setItem(key(owner), JSON.stringify({ ...state, owner })); }
-    catch (_) { throw new Error('Could not save the draft on this device. Check browser storage before saving.'); }
+    const uid = owner, token = generation;
+    const value = { ...state, sets: state.sets.map((set) => ({ ...set })), exercises: [...state.exercises], timer: { ...state.timer }, owner: uid };
+    if (!storage) {
+      try { localStorage.setItem(key(uid), JSON.stringify(value)); return undefined; }
+      catch (_) { throw new Error('Could not save the draft on this device. Check browser storage before saving.'); }
+    }
+    const write = storageQueue.then(() => storage.putDraft(uid, 'training', value));
+    storageQueue = write.then(() => {
+      storageFailure = null;
+      if (current(uid, token)) state.sets.forEach((set) => { set.localSaved = true; });
+      notify();
+    }, (error) => { storageFailure = error; report(error); });
+    return write;
   };
-  const report = (error) => { onError?.(error); notify(); };
-  const persistSafely = () => { try { persist(); return true; } catch (error) { report(error); return false; } };
+  const persistSafely = () => {
+    try {
+      const result = persist();
+      return result && typeof result.then === 'function' ? result.then(() => true, (error) => { report(error); return false; }) : true;
+    } catch (error) { report(error); return false; }
+  };
+  const waitForStorage = async () => {
+    await storageQueue;
+    if (storageFailure) throw storageFailure;
+  };
   const snapshot = (set) => ({ exercise: set.boundExercise || state.exercise, date: set.boundDate || state.date, weight: Number(set.weight), repetitions: Number(set.repetitions), rpe: set.rpe === '' || set.rpe == null ? null : Number(set.rpe) });
   const valid = (set) => {
     const value = snapshot(set);
@@ -28,10 +50,10 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
   };
   const same = (a, b) => !!a && !!b && ['exercise', 'date', 'weight', 'repetitions', 'rpe'].every((field) => a[field] === b[field]);
   const status = (set) => {
-    if (set.phase === 'saving') return 'Saving';
-    if (set.phase === 'deleting') return 'Deleting';
-    if (['error', 'uncertain', 'legacy', 'conflict'].includes(set.phase)) return 'Error';
-    if (valid(set) && set.confirmed && same(set.confirmed, snapshot(set))) return 'Saved';
+    if (set.phase === 'saving' || set.phase === 'deleting' || set.phase === 'uncertain') return 'Pending synchronization';
+    if (['error', 'legacy', 'conflict'].includes(set.phase)) return set.phase === 'conflict' ? 'Conflict' : 'Error';
+    if (set.confirmed && same(set.confirmed, snapshot(set))) return 'Saved to Firebase';
+    if (set.localSaved) return 'Saved locally';
     return 'Unsaved';
   };
   const scheduleSave = () => {
@@ -46,16 +68,16 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
     generation += 1; owner = null; saving = null;
     Object.assign(state, emptyState()); notify();
   };
-  const load = (uid) => {
-    let value;
-    try { value = JSON.parse(localStorage.getItem(key(uid)) || 'null'); }
-    catch (_) { throw new Error('The training draft could not be read from this device.'); }
+  const applyDraft = (uid, value) => {
     if (!value) return;
     if (value.owner && value.owner !== uid) throw new Error('The training draft belongs to a different account.');
     Object.assign(state, emptyState(), value, { timer: { ...emptyState().timer, ...value.timer } });
     state.exercises = Array.isArray(value.exercises) ? [...new Set(value.exercises.filter(Boolean))] : [];
-    state.sets = Array.isArray(value.sets) ? value.sets.map((set) => {
-      const restored = { ...set, phase: set.phase === 'saving' ? 'uncertain' : (set.phase || (set.firestoreId ? 'uncertain' : 'legacy')) };
+    const legacySingleSet = !Array.isArray(value.sets) && value.exercise && ('weight' in value || 'repetitions' in value)
+      ? [{ id: value.localId || `legacy-${uid}`, firestoreId: value.firestoreId || value.workoutId || '', boundExercise: value.exercise, boundDate: value.date, weight: value.weight ?? '', repetitions: value.repetitions ?? '', rpe: value.rpe ?? '', phase: 'legacy' }]
+      : [];
+    state.sets = (Array.isArray(value.sets) ? value.sets : legacySingleSet).map((set) => {
+      const restored = { ...set, localSaved: true, phase: set.phase === 'saving' ? 'uncertain' : (set.phase || (set.firestoreId ? 'uncertain' : 'legacy')) };
       if (!restored.firestoreId) restored.phase = 'legacy';
       if (restored.firestoreId && !set.phase && !set.pending) {
         const legacySnapshot = snapshot(restored);
@@ -67,7 +89,14 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
       if (restored.boundExercise && !state.exercises.includes(restored.boundExercise)) state.exercises.push(restored.boundExercise);
       if ((restored.rpe === '' || restored.rpe == null) && (restored.confirmed?.rpe === 0 || restored.pending?.snapshot?.rpe === 0)) restored.rpe = '0';
       return restored;
-    }) : [];
+    });
+  };
+  const load = (uid) => {
+    if (storage) return storageQueue.then(() => storage.getDraft(uid, 'training')).then((value) => applyDraft(uid, value));
+    let value;
+    try { value = JSON.parse(localStorage.getItem(key(uid)) || 'null'); }
+    catch (_) { throw new Error('The training draft could not be read from this device.'); }
+    applyDraft(uid, value);
   };
   const refreshTimer = () => {
     const { startedAt, duration, paused, elapsedBeforePause } = state.timer;
@@ -83,17 +112,28 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
   const start = (exercise = '') => {
     const uid = auth.currentUser?.uid;
     if (!uid) throw new Error('Please log in first.');
-    if (owner !== uid) {
-      reset(); owner = uid;
-      try { load(uid); } catch (error) { reset(); throw error; }
-    }
-    if (!state.date) state.timer.duration = getDefaultRestDuration();
-    const today = new Date();
-    const localDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    state.active = true; state.exercise ||= exercise; state.date ||= localDate;
-    if (state.exercise && !state.exercises.includes(state.exercise)) state.exercises.push(state.exercise);
-    persist(); startTimer(); notify();
-    document.dispatchEvent(new CustomEvent('gymjournal:training-start', { detail: { ...state } }));
+    const begin = () => {
+      if (owner !== uid || auth.currentUser?.uid !== uid) throw new Error('The signed-in account changed.');
+      if (!state.date) state.timer.duration = getDefaultRestDuration();
+      const today = new Date();
+      const localDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      state.active = true; state.exercise ||= exercise; state.date ||= localDate;
+      if (state.exercise && !state.exercises.includes(state.exercise)) state.exercises.push(state.exercise);
+      const saved = persistSafely(); startTimer(); notify();
+      document.dispatchEvent(new CustomEvent('gymjournal:training-start', { detail: { ...state } }));
+      return saved && typeof saved.then === 'function' ? saved.then((ok) => { if (!ok) throw storageFailure || new Error('Could not save the local workout draft.'); }) : undefined;
+    };
+    if (owner === uid) return begin();
+    reset(); owner = uid;
+    const token = generation;
+    try {
+      const loaded = load(uid);
+      if (loaded && typeof loaded.then === 'function') return loaded.then(() => {
+        if (owner !== uid || generation !== token || auth.currentUser?.uid !== uid) throw new Error('The signed-in account changed.');
+        return begin();
+      }).catch((error) => { reset(); throw error; });
+      return begin();
+    } catch (error) { reset(); throw error; }
   };
   const addSet = (values = {}) => {
     const set = { id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, firestoreId: db.collection('workouts').doc().id, boundExercise: state.exercise || '', boundDate: state.date || '', weight: values.weight ?? '', repetitions: values.repetitions ?? '', rpe: Object.hasOwn(values, 'rpe') ? (values.rpe == null ? '' : values.rpe) : '8', suggestion: values.suggestion || null, setPosition: values.setPosition || null, startedAt: 0, phase: 'unsaved' };
@@ -110,60 +150,105 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
     Object.assign(set, patch);
     if (state.exercise && (set.weight !== '' || set.repetitions !== '')) { set.boundExercise ||= state.exercise; set.boundDate ||= state.date; }
     if (!set.startedAt && Object.values(patch).some((value) => value !== '')) { set.startedAt = Date.now(); state.timer.startedAt = set.startedAt; state.timer.duration = getDefaultRestDuration(); state.timer.paused = false; state.timer.elapsedBeforePause = 0; refreshTimer(); }
-    if (set.phase === 'error' && !set.pending) set.phase = 'unsaved';
+    if (set.phase === 'error' && set.pending?.kind !== 'delete') { set.pending = null; set.phase = 'unsaved'; }
     scheduleSave();
   };
-  const discardSet = (id) => {
+  const discardSet = async (id) => {
     const set = state.sets.find((item) => item.id === id);
-    if (!set || set.phase === 'saving') throw new Error('Wait for the current save before discarding this row.');
-    state.sets = state.sets.filter((item) => item.id !== id); persist(); notify();
+    if (!set || set.phase === 'saving' || set.phase === 'deleting') throw new Error('Wait for synchronization before discarding this row.');
+    const previous = state.sets;
+    state.sets = state.sets.filter((item) => item.id !== id);
+    try { await persist(); notify(); }
+    catch (error) { state.sets = previous; notify(); throw error; }
   };
   const removeSet = async (id, deleteSavedSet) => {
     const uid = owner, token = generation;
     const set = state.sets.find((item) => item.id === id);
     if (!set) return;
+    if (set.phase === 'error' && set.pending?.kind === 'delete') set.phase = 'deleting';
     if (set.phase === 'saving') throw new Error('This set is still saving. Wait for confirmation before deleting it.');
     if (set.phase === 'legacy') throw new Error('This recovery row has no stable document ID. Keep it until you verify it in workout history.');
     if (set.phase === 'uncertain') {
       if (!set.pending) throw new Error('This uncertain row has no recovery snapshot. Keep it and verify workout history before removing it.');
-      const reconciled = await reconcileSet({ uid, set, snapshot: set.pending.snapshot });
-      if (!current(uid, token)) throw new Error('The signed-in account changed.');
-      if (!reconciled) throw new Error('This save is still unconfirmed. Keep the recovery row and check workout history before retrying.');
-      set.confirmed = set.pending.snapshot; set.pending = null; set.phase = 'unsaved';
+      if (!(set.pending.kind === 'create' && globalThis.navigator?.onLine === false)) {
+        let reconciled;
+        try { reconciled = await reconcileSet({ uid, set, snapshot: set.pending.snapshot }); }
+        catch (error) {
+          if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') { set.phase = 'error'; await persistSafely(); notify(); }
+          throw error;
+        }
+        if (!current(uid, token)) throw new Error('The signed-in account changed.');
+        if (!reconciled) throw new Error('This save is still unconfirmed. Keep the recovery row and check workout history before retrying.');
+        set.confirmed = set.pending.snapshot; set.pending = null; set.phase = 'unsaved';
+      }
     }
-    const mustDeleteRemote = Boolean(set.confirmed) || set.phase === 'deleting';
+    const expected = set.confirmed || set.pending?.snapshot;
+    const mustDeleteRemote = Boolean(expected) && (Boolean(set.confirmed) || set.phase === 'deleting' || set.pending?.kind === 'create');
     if (mustDeleteRemote) {
-      if (!set.confirmed || typeof deleteSavedSet !== 'function') throw new Error('This saved set cannot be safely deleted right now.');
-      const expected = set.confirmed;
+      if (typeof deleteSavedSet !== 'function') throw new Error('This saved set cannot be safely deleted right now.');
       set.pending = { kind: 'delete', snapshot: expected };
       set.phase = 'deleting';
-      if (!persistSafely()) throw new Error('Could not save the deletion recovery state. The set was not deleted.');
+      if (!await persistSafely()) throw new Error('Could not save the deletion recovery state. The set was not deleted.');
       set.deleteRunning = true;
       notify();
+      if (globalThis.navigator?.onLine === false) {
+        set.deleteRunning = false;
+        notify();
+        return;
+      }
       try { await deleteSavedSet({ uid, set, snapshot: expected }); }
-      catch (error) { set.deleteRunning = false; if (current(uid, token)) { set.phase = 'deleting'; persistSafely(); notify(); } throw error; }
+      catch (error) {
+        set.deleteRunning = false;
+        if (current(uid, token)) { set.phase = error?.code === 'permission-denied' || error?.code === 'invalid-argument' ? 'error' : 'deleting'; await persistSafely(); notify(); }
+        throw error;
+      }
       if (!current(uid, token)) throw new Error('The signed-in account changed.');
     } else if (set.pending) {
       throw new Error('This set has a pending save. Reconcile it before deleting the recovery row.');
     }
+    const previous = state.sets;
     state.sets = state.sets.filter((item) => item.id !== id);
-    persistSafely(); notify();
+    if (!await persistSafely()) { state.sets = previous; throw storageFailure || new Error('The local recovery record could not be updated.'); }
+    notify();
   };
   const flush = () => {
     if (saving) return saving;
     const uid = owner, token = generation;
     const run = async () => {
+      if (storage) await waitForStorage();
       if (!current(uid, token)) throw new Error('The signed-in account changed.');
       for (const set of state.sets) {
         if (!current(uid, token)) throw new Error('The signed-in account changed.');
         if (set.phase === 'legacy') throw new Error('A legacy row has no stable ID and cannot be retried safely. Check history before discarding it.');
         if (set.phase === 'conflict') throw new Error('This set changed in the workout editor. Check history before discarding this draft row.');
-        if (set.phase === 'uncertain') {
+        if (set.phase === 'error' && set.pending) throw new Error('This operation was rejected by Firebase. Correct the values or use the explicit recovery action before trying again.');
+        if (set.phase === 'uncertain' || set.phase === 'deleting') {
           if (!set.pending) throw new Error('A previous save cannot be verified automatically. Your draft has been kept.');
-          const result = await reconcileSet({ uid, set, snapshot: set.pending.snapshot });
+          let result;
+          try { result = await reconcileSet({ uid, set, snapshot: set.pending.snapshot }); }
+          catch (error) {
+            if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') { set.phase = 'error'; await persistSafely(); notify(); }
+            throw error;
+          }
           if (!current(uid, token)) throw new Error('The signed-in account changed.');
-          if (!result) throw new Error('A previous save is unconfirmed. Your draft is retained; check your connection and workout history.');
-          set.confirmed = set.pending.snapshot; set.pending = null; set.phase = 'unsaved'; persistSafely(); notify();
+          if (result === 'conflict' || result === 'Conflict') { set.phase = 'conflict'; persistSafely(); notify(); throw new Error('This workout changed on the server. Review workout history before retrying.'); }
+          if (set.pending.kind === 'delete') {
+            if (result === true || result === 'deleted') { state.sets = state.sets.filter((item) => item !== set); await persistSafely(); notify(); continue; }
+            if (result !== 'not-applied') throw new Error('The deletion is still unconfirmed. Your recovery record is retained.');
+            set.phase = 'deleting';
+            await persist();
+            try { await saveSet({ uid, set, snapshot: set.pending.snapshot, kind: 'delete' }); }
+            catch (error) {
+              if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') set.phase = 'error';
+              await persistSafely(); notify(); throw error;
+            }
+            state.sets = state.sets.filter((item) => item !== set); await persistSafely(); notify(); continue;
+          }
+          if (result === 'not-applied') { set.pending = null; set.phase = 'unsaved'; await persistSafely(); }
+          else {
+            if (!result) throw new Error('A previous save is unconfirmed. Your draft is retained; check your connection and workout history.');
+            set.confirmed = set.pending.snapshot; set.pending = null; set.phase = 'unsaved'; await persistSafely(); notify();
+          }
         }
         if (!valid(set) || same(set.confirmed, snapshot(set))) continue;
         const value = snapshot(set);
@@ -175,13 +260,17 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
         if (!state.sets.includes(set)) continue;
         set.boundExercise ||= value.exercise; set.boundDate ||= value.date;
         set.pending = { kind, snapshot: value }; set.phase = 'saving';
-        try { persist(); } catch (error) { set.pending = null; set.phase = 'error'; notify(); throw error; }
+        try {
+          const persistence = persist();
+          if (persistence && typeof persistence.then === 'function') await persistence;
+        } catch (error) { set.pending = null; set.phase = 'error'; notify(); throw error; }
         notify();
         try { await saveSet({ uid, set, snapshot: value, kind, prepared }); }
         catch (error) {
           if (!current(uid, token)) throw new Error('The signed-in account changed.');
           if (error?.code === 'conflict') { set.phase = 'conflict'; set.pending = null; }
-          else if (error?.beforeWrite || error?.code === 'permission-denied' || error?.code === 'invalid-argument') { set.phase = 'error'; set.pending = null; }
+          else if (error?.beforeWrite) { set.phase = 'error'; set.pending = null; }
+          else if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') set.phase = 'error';
           else set.phase = 'uncertain';
           persistSafely(); notify(); throw error;
         }
@@ -209,16 +298,20 @@ export function createTrainingMode({ db, auth, getExercises, getPreviousSession,
     if (state.sets.some((set) => valid(set) && status(set) === 'Unsaved')) await flush();
     if (!current(uid, token)) throw new Error('The signed-in account changed.');
     clearTimeout(autosaveTimer);
-    if (state.sets.some((set) => status(set) !== 'Saved')) throw new Error('Some sets are pending, unconfirmed, or unsaved. Your draft has been kept.');
-    state.active = false; persist(); clearInterval(timerId);
-    try { localStorage.removeItem(key(owner)); } catch (_) { throw new Error('The saved draft could not be cleared on this device.'); }
+    if (state.sets.some((set) => status(set) !== 'Saved to Firebase')) throw new Error('Some sets are only saved locally or still awaiting Firebase confirmation. Your draft has been kept.');
+    state.active = false; await persist(); clearInterval(timerId);
+    if (storage) await storage.deleteDraft(uid, 'training');
+    else { try { localStorage.removeItem(key(uid)); } catch (_) { throw new Error('The saved draft could not be cleared on this device.'); } }
     Object.assign(state, emptyState()); notify(); document.dispatchEvent(new CustomEvent('gymjournal:training-finish'));
   };
   const leave = async () => {
     clearTimeout(autosaveTimer);
-    persist();
     const uid = owner, token = generation;
-    state.active = false; persist(); clearInterval(timerId); notify();
+    const wasActive = state.active;
+    state.active = false;
+    const saved = await persistSafely();
+    if (!saved) { state.active = wasActive; throw storageFailure || new Error('Could not preserve the workout draft.'); }
+    clearInterval(timerId); notify();
     const pending = flush();
     pending.catch((error) => { if (current(uid, token)) report(error); });
     document.dispatchEvent(new CustomEvent('gymjournal:training-leave'));

@@ -1,17 +1,32 @@
 export function setupPwa({ onUpdate } = {}) {
   let deferredInstallPrompt = null;
+  let registrationRef = null;
+  let refreshing = false;
   const updateBanner = document.createElement('div');
   updateBanner.className = 'pwa-update-banner';
-  updateBanner.innerHTML = '<span>A new version is available</span><button type="button">Update</button>';
-  updateBanner.querySelector('button').addEventListener('click', () => window.location.reload());
+  updateBanner.innerHTML = '<span>A new version is ready</span><button type="button">Update</button>';
+  updateBanner.querySelector('button').addEventListener('click', () => {
+    const waitingWorker = registrationRef?.waiting;
+    if (waitingWorker) waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    else window.location.reload();
+  });
   document.body.appendChild(updateBanner);
 
   if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
     window.addEventListener('load', async () => {
       try {
-        const registration = await navigator.serviceWorker.register('./sw.js');
-        registration.addEventListener('updatefound', () => {
-          const worker = registration.installing;
+        registrationRef = await navigator.serviceWorker.register('./sw.js');
+        if (registrationRef.waiting) {
+          updateBanner.classList.add('open');
+          onUpdate?.();
+        }
+        registrationRef.addEventListener('updatefound', () => {
+          const worker = registrationRef.installing;
           worker?.addEventListener('statechange', () => {
             if (worker.state === 'installed' && navigator.serviceWorker.controller) {
               updateBanner.classList.add('open');
