@@ -13,8 +13,9 @@ import { createOnboarding } from "./ui/onboarding.js";
 import "./ui/onboarding.css";
 import "./pwa.css";
 import { setupPwa } from "./pwa.js";
-import { createTrainingMode, getDefaultRestDuration } from "./training-mode.js";
-import { acquireWorkoutLock } from "./workout-lock.js";
+  import { createTrainingMode, getDefaultRestDuration } from "./training-mode.js";
+  import { createWorkoutStorage } from "./storage/workout-storage.js";
+  import { acquireWorkoutLock } from "./workout-lock.js";
 
 // ============================
       // Firebase Config + Init
@@ -22,6 +23,35 @@ import { acquireWorkoutLock } from "./workout-lock.js";
       firebase.initializeApp(firebaseConfig);
       const auth = firebase.auth();
       const db = firebase.firestore();
+      const workoutStorage = createWorkoutStorage();
+      const firestorePersistenceReady = db.enablePersistence({ synchronizeTabs: true })
+        .then(() => ({ enabled: true }))
+        .catch((error) => {
+          console.warn('[firestore] Persistent cache unavailable; using memory cache:', error?.code || error?.name || 'unknown');
+          return { enabled: false, error };
+        });
+      let firestorePersistenceResult = null;
+      const getFirestorePersistenceResult = async () => {
+        if (!firestorePersistenceResult) {
+          let timeoutId;
+          firestorePersistenceResult = await Promise.race([
+            firestorePersistenceReady,
+            new Promise((resolve) => { timeoutId = setTimeout(() => resolve({ enabled: false, timedOut: true }), 1800); }),
+          ]);
+          clearTimeout(timeoutId);
+          if (firestorePersistenceResult.timedOut) {
+            firestorePersistenceReady.then((result) => {
+              firestorePersistenceResult = result;
+              if (!result.enabled && !persistenceWarningShown) {
+                persistenceWarningShown = true;
+                showErrorMessage('Firebase cache is temporary on this browser. Offline history may be unavailable.');
+              }
+              if (auth.currentUser?.uid) syncUiForAuthenticatedUser(auth.currentUser);
+            });
+          }
+        }
+        return firestorePersistenceResult;
+      };
 
       // Set Firebase compat persistence before any sign-in call so sessions survive
       // browser restarts without manually storing credentials or tokens.
@@ -214,6 +244,7 @@ setupPwa();
       let clientSideExercisesMap = new Map();
       let cachedAllWorkouts = [];
       let cachedUserId = null;
+      let cachedWorkoutSource = 'unavailable';
       let editWorkoutId = null;
       let activeSortMode = "improv_desc";
       let activeExerciseKey = null;
@@ -234,6 +265,7 @@ setupPwa();
       let forceVerificationOverlay = false;
       let ignoreNextLoggedOutSync = false;
       let showDeletionSuccessAfterLogout = false;
+      let persistenceWarningShown = false;
 
       const chartInstances = {
         overall: { overall: null },
@@ -617,7 +649,7 @@ setupPwa();
         showDeletionSuccessAfterLogout = true;
         ignoreNextLoggedOutSync = true;
         await user.delete();
-        clearMyGymJournalLocalData(user.uid);
+          await clearMyGymJournalLocalData(user.uid);
         syncRestDurationControls();
         closeCloseAccountOverlay();
        } catch (error) {
@@ -1094,15 +1126,16 @@ setupPwa();
       }
       function refreshAutocompleteLists() { dropdownConfigs.forEach((config) => { renderDropdownOptions(config, config.input.value || ''); hideDropdown(config); }); }
       async function refreshWorkoutCache(userId) {
-       const snapshot = await db.collection('workouts').where('userId', '==', userId).orderBy('timestamp', 'asc').get({ source: 'server' });
-       if (auth.currentUser?.uid !== userId) return;
-       cachedUserId = userId;
-       cachedAllWorkouts = [];
+        const snapshot = await db.collection('workouts').where('userId', '==', userId).orderBy('timestamp', 'asc').get();
+        if (auth.currentUser?.uid !== userId) return;
+        cachedUserId = userId;
+        cachedWorkoutSource = snapshot.metadata?.fromCache ? 'cache' : 'server';
+        cachedAllWorkouts = [];
        snapshot.forEach((doc) => {
           const data = doc.data();
           const timestamp = tsToDate(data.timestamp);
           if (timestamp instanceof Date && !isNaN(timestamp)) {
-            cachedAllWorkouts.push({ id: doc.id, timestamp, dayKey: data.dayKey || null, exercise: data.exercise || '', exerciseDisplay: data.exerciseDisplay || null, intensityVolume: data.intensityVolume || 0, setNumber: data.setNumber || '', repetitions: data.repetitions || 0, weight: data.weight || 0, rpe: data.rpe, e1RM: data.e1RM || 0, setType:data.setType||'normal', groupId:data.groupId||null, groupPosition:data.groupPosition||null });
+            cachedAllWorkouts.push({ id: doc.id, timestamp, dayKey: data.dayKey || null, exercise: data.exercise || '', exerciseDisplay: data.exerciseDisplay || null, intensityVolume: data.intensityVolume || 0, setNumber: data.setNumber || '', repetitions: data.repetitions || 0, weight: data.weight || 0, rpe: data.rpe, e1RM: data.e1RM || 0, setType:data.setType||'normal', groupId:data.groupId||null, groupPosition:data.groupPosition||null, pendingSync: Boolean(doc.metadata?.hasPendingWrites) });
           }
         });
       }
@@ -1125,7 +1158,9 @@ setupPwa();
           const date = document.createElement('div'); date.className = 'exercise-log-date'; date.textContent = formatDayKeyDE(workoutDayKey(item));
           const name = document.createElement('div'); name.className = 'exercise-log-name'; name.textContent = (item.exerciseDisplay || item.exercise).toUpperCase();
           const meta = document.createElement('div'); meta.className = 'exercise-log-meta'; meta.textContent = `${item.repetitions} reps × ${item.weight} kg`;
+          const status = document.createElement('div'); status.className = 'exercise-log-status'; status.textContent = item.pendingSync ? 'Pending synchronization' : cachedWorkoutSource === 'cache' ? 'From device cache' : '';
           const header = document.createElement('div'); header.className = 'exercise-log-header'; header.append(date, name); content.append(header, meta);
+          if (status.textContent) content.append(status);
           const arrow = document.createElement('div'); arrow.className = 'exercise-log-arrow'; arrow.textContent = '>'; arrow.addEventListener('click', () => openEditWorkoutModal(item));
           row.append(content, arrow); list.appendChild(row);
         });
@@ -1353,18 +1388,24 @@ setupPwa();
       // Workout mutations
       // ============================
       async function getNextSetNumberForDay(userId, exerciseKey, nowDate) {
+        await getFirestorePersistenceResult();
         const dayKey = getLocalDayKey(nowDate);
-        if (import.meta.env.DEV) console.log("[v0] getNextSetNumberForDay", { dayKey });
-        const snapshot = await db.collection("workouts")
-          .where("userId", "==", userId)
-          .where("exercise", "==", exerciseKey)
-          .where("dayKey", "==", dayKey)
-          .get();
         let highestSetNumber = 0;
-        snapshot.forEach((doc) => {
-          const candidate = Number.parseInt(doc.data().setNumber, 10);
-          if (Number.isFinite(candidate)) highestSetNumber = Math.max(highestSetNumber, candidate);
-        });
+        try {
+          const snapshot = await db.collection('workouts')
+            .where('userId', '==', userId)
+            .where('exercise', '==', exerciseKey)
+            .where('dayKey', '==', dayKey)
+            .get();
+          snapshot.forEach((doc) => {
+            const candidate = Number.parseInt(doc.data().setNumber, 10);
+            if (Number.isFinite(candidate)) highestSetNumber = Math.max(highestSetNumber, candidate);
+          });
+        } catch (error) {
+          if (navigator.onLine !== false && error?.code !== 'unavailable') throw error;
+          cachedAllWorkouts.filter((item) => item.exercise === exerciseKey && (item.dayKey || workoutDayKey(item)) === dayKey)
+            .forEach((item) => { highestSetNumber = Math.max(highestSetNumber, Number(item.setNumber) || 0); });
+        }
         return highestSetNumber + 1;
       }
 
@@ -1380,14 +1421,12 @@ setupPwa();
       function setCreateFieldsDisabled(disabled) {
         [createExerciseSearch, createRepetitionsInput, createWeightInput, createRpeInput, addAdvancedSetRowButton, ...setTypeSelector.querySelectorAll('button'), ...advancedSetRows.querySelectorAll('input, select, button')].forEach((element) => { element.disabled = disabled; });
       }
-      const workoutIntentKey = (uid) => `gymJournal:workoutIntent:${uid}`;
-      function readWorkoutIntent(uid) {
-        try { return JSON.parse(localStorage.getItem(workoutIntentKey(uid)) || 'null'); }
+      async function readWorkoutIntent(uid) {
+        try { return await workoutStorage.getDraft(uid, 'manual'); }
         catch (_) { throw new Error('The previous workout draft could not be read from this device.'); }
       }
-      function storeWorkoutIntent(uid, intent) {
-        try { localStorage.setItem(workoutIntentKey(uid), JSON.stringify(intent)); }
-        catch (_) { throw new Error('Could not save the workout draft on this device. Check browser storage.'); }
+      async function storeWorkoutIntent(uid, intent) {
+        await workoutStorage.putDraft(uid, 'manual', intent);
       }
       async function reconcileWorkoutIntent(uid, intent) {
         const result = await db.collection('workouts').where('userId', '==', uid).get({ source: 'server' });
@@ -1409,12 +1448,11 @@ setupPwa();
         setLinkSaving(createSaveButton, true, 'Save');
         let committed = false;
         let releaseLock;
-        let writeStarted = false;
         try {
           if (!manualWorkoutLock) manualWorkoutLock = await acquireWorkoutLock(u.uid);
           releaseLock = manualWorkoutLock;
           if (!isCurrentAccount()) return;
-          let intent = readWorkoutIntent(u.uid);
+          let intent = await readWorkoutIntent(u.uid);
           if (intent && intent.phase === 'saving') {
             if (!await reconcileWorkoutIntent(u.uid, intent)) throw new Error('A previous workout save is unconfirmed. Check your workout history and connection; its draft has been retained.');
             committed = true;
@@ -1438,7 +1476,7 @@ setupPwa();
               }
               const now = new Date();
               intent = { uid: u.uid, phase: 'prepared', type: activeCreateSetType, date: now.toISOString(), dayKey: getLocalDayKey(now), groupId: activeCreateSetType === 'normal' ? null : groupId(activeCreateSetType), entries: entries.map((entry) => ({ ...entry, id: db.collection('workouts').doc().id })) };
-              storeWorkoutIntent(u.uid, intent);
+              await storeWorkoutIntent(u.uid, intent);
             }
             if (intent.uid !== u.uid) throw new Error('This workout draft belongs to another account.');
             const now = new Date(intent.date), batch = db.batch(), next = new Map(), exercises = new Map();
@@ -1454,16 +1492,33 @@ setupPwa();
               exercises.set(entry.exercise, entry.exerciseDisplay);
             }
             exercises.forEach((name, key) => batch.set(db.collection('users').doc(u.uid).collection('exercises').doc(key), { name, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true }));
-            intent.phase = 'saving'; storeWorkoutIntent(u.uid, intent);
-            try { writeStarted = true; await batch.commit(); committed = true; }
+            intent.phase = 'saving'; await storeWorkoutIntent(u.uid, intent);
+            const commitPromise = batch.commit();
+            if (navigator.onLine === false) {
+              commitPromise.then(async () => {
+                if (auth.currentUser?.uid !== u.uid) return;
+                committed = true;
+                await workoutStorage.deleteDraft(u.uid, 'manual');
+                showSuccessMessage('Workout saved to Firebase.');
+                await refreshWorkoutCache(u.uid).catch(() => undefined);
+              }).catch(async (error) => {
+                if (auth.currentUser?.uid !== u.uid) return;
+                if (!committed && (error?.code === 'permission-denied' || error?.code === 'invalid-argument')) { intent.phase = 'rejected'; await storeWorkoutIntent(u.uid, intent); }
+                showErrorMessage(committed ? 'Saved to Firebase, but its local recovery record could not be cleared.' : (error?.message || 'The saved workout is still waiting for Firebase.'));
+              });
+              closeCreateModal({ restoreFocus: false });
+              showSuccessMessage('Saved locally. Pending synchronization.');
+              return;
+            }
+            try { await commitPromise; committed = true; }
             catch (error) {
-              if (isCurrentAccount() && (error?.code === 'permission-denied' || error?.code === 'invalid-argument')) { intent.phase = 'rejected'; storeWorkoutIntent(u.uid, intent); }
+              if (isCurrentAccount() && (error?.code === 'permission-denied' || error?.code === 'invalid-argument')) { intent.phase = 'rejected'; await storeWorkoutIntent(u.uid, intent); }
               throw error;
             }
           }
           if (!isCurrentAccount()) return;
-          try { localStorage.removeItem(workoutIntentKey(u.uid)); }
-          catch (_) { showErrorMessage('Workout saved, but its recovery record could not be cleared. Verify it in history.'); }
+          try { await workoutStorage.deleteDraft(u.uid, 'manual'); }
+          catch (_) { showErrorMessage('Workout saved to Firebase, but its local recovery record could not be cleared. Verify it in history.'); }
           showSuccessMessage(`Saved ${intent.type === 'normal' ? intent.entries[0].exerciseDisplay : intent.type === 'superset' ? 'superset' : 'drop set'}.`);
           closeCreateModal({ restoreFocus: false });
           try {
@@ -1474,10 +1529,7 @@ setupPwa();
           } catch (_) { showErrorMessage('Workout saved, but the display could not refresh.'); }
         } catch (error) {
           if (isCurrentAccount()) {
-            if (releaseLock) {
-              try { const intent = readWorkoutIntent(u.uid); if ((!writeStarted && intent?.phase === 'prepared') || intent?.phase === 'rejected') localStorage.removeItem(workoutIntentKey(u.uid)); } catch (_) {}
-            }
-            const message = committed ? 'Workout saved, but its local recovery record could not be cleared.' : (error?.message || 'The workout could not be saved.');
+            const message = committed ? 'Workout saved to Firebase, but its local recovery record could not be cleared.' : (error?.message || 'The workout could not be saved.');
             showCreateInlineMessage(message); showErrorMessage(message);
           }
         } finally {
@@ -1485,7 +1537,7 @@ setupPwa();
           if (!createModal.classList.contains('open') || !isCurrentAccount()) { releaseLock?.(); if (manualWorkoutLock === releaseLock) manualWorkoutLock = null; }
           if (isCurrentAccount()) {
             let hasIntent = true;
-            try { hasIntent = !!readWorkoutIntent(u.uid); } catch (_) {}
+            try { hasIntent = !!await readWorkoutIntent(u.uid); } catch (_) {}
             document.getElementById('discardWorkoutIntentButton').hidden = !hasIntent;
             setCreateFieldsDisabled(hasIntent);
             setLinkSaving(createSaveButton, false, 'Save');
@@ -1502,7 +1554,7 @@ setupPwa();
         try {
           if (!manualWorkoutLock) manualWorkoutLock = await acquireWorkoutLock(uid);
           if (auth.currentUser?.uid !== uid) { manualWorkoutLock?.(); manualWorkoutLock = null; return; }
-          intent = readWorkoutIntent(uid);
+            intent = await readWorkoutIntent(uid);
         } catch (error) { manualWorkoutLock?.(); manualWorkoutLock = null; showErrorMessage(error.message); return; }
         finally { createOpening = false; }
         modalReturnFocus.set(createModal, document.activeElement); createModal.classList.add('open'); showElementForA11y(createModal); updateContextualActions();
@@ -1615,9 +1667,9 @@ setupPwa();
         if (['legacy', 'conflict', 'error'].includes(set.phase) && !set.pending) {
           const discard = document.createElement('button');
           discard.type = 'button'; discard.className = 'link-btn muted training-set-suggestion'; discard.textContent = 'Discard local recovery row';
-          discard.addEventListener('click', () => {
+          discard.addEventListener('click', async () => {
             if (!window.confirm('Remove this local recovery row only? No Firestore record will be deleted. Check workout history first.')) return;
-            try { trainingMode.discardSet(set.id); renderTrainingMode(trainingMode.state); }
+            try { await trainingMode.discardSet(set.id); renderTrainingMode(trainingMode.state); }
             catch (error) { showErrorMessage(error.message || 'The recovery row could not be removed.'); }
           });
           row.appendChild(discard);
@@ -1652,18 +1704,7 @@ setupPwa();
        return { key, name: savedName, existing: false };
       }
       async function deleteTrainingSet({ uid, set, snapshot }) {
-       if (auth.currentUser?.uid !== uid) throw new Error('The signed-in account changed.');
-       const ref = db.collection('workouts').doc(set.firestoreId);
-       await db.runTransaction(async (transaction) => {
-        const existing = await transaction.get(ref);
-        if (!existing.exists) return;
-        const data = existing.data();
-        const storedDate = data.dayKey || workoutDayKey({ dayKey: null, timestamp: tsToDate(data.timestamp) });
-        if (auth.currentUser?.uid !== uid || data.userId !== uid || data.exercise !== snapshot.exercise || storedDate !== snapshot.date || data.weight !== snapshot.weight || data.repetitions !== snapshot.repetitions || (data.rpe ?? null) !== (snapshot.rpe ?? null)) {
-          throw Object.assign(new Error('This set no longer matches the saved workout. Refresh history before deleting it.'), { code: 'conflict' });
-        }
-        transaction.delete(ref);
-       });
+       await saveTrainingSet({ uid, set, snapshot, kind: 'delete' });
        if (auth.currentUser?.uid !== uid) throw new Error('The signed-in account changed.');
        if (cachedUserId === uid) cachedAllWorkouts = cachedAllWorkouts.filter((item) => item.id !== set.firestoreId);
        if (auth.currentUser?.uid === uid) { renderOverallChartAndExercisesList(); if (exerciseLogSheet.classList.contains('open')) renderExerciseLog(); }
@@ -1684,29 +1725,46 @@ setupPwa();
        return getNextSetNumberForDay(uid, snapshot.exercise, new Date(`${snapshot.date}T12:00:00`));
       }
       async function saveTrainingSet({ uid, set, snapshot, kind, prepared }) {
-       if (auth.currentUser?.uid !== uid) throw Object.assign(new Error('The signed-in account changed.'), { beforeWrite: true });
-       const { exercise, date, repetitions, weight, rpe } = snapshot;
-       const metrics = calculateWorkoutMetrics({ repetitions, weight, rpe });
-       const ref = db.collection('workouts').doc(set.firestoreId);
-       if (kind === 'update') {
-        await db.runTransaction(async (transaction) => {
-          const existing = await transaction.get(ref);
-          const data = existing.data(), expected = set.confirmed;
-          if (!existing.exists || !expected || data.userId !== uid || data.exercise !== expected.exercise || data.dayKey !== expected.date || data.weight !== expected.weight || data.repetitions !== expected.repetitions || (data.rpe ?? null) !== (expected.rpe ?? null)) throw Object.assign(new Error('This set changed in the workout editor. Check history before discarding this draft row.'), { code: 'conflict' });
-          if (auth.currentUser?.uid !== uid) throw Object.assign(new Error('The signed-in account changed.'), { beforeWrite: true });
-          transaction.update(ref, { repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
-        });
-       } else {
-        await ref.set({ userId: uid, exercise, exerciseDisplay: getExerciseDisplayNameFromKey(exercise), repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, setNumber: prepared, dayKey: date, timestamp: firebase.firestore.Timestamp.fromDate(new Date(set.startedAt || Date.now())), setType: 'normal', groupId: null, groupPosition: null, trainingMode: true, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
-       }
-       if (auth.currentUser?.uid === uid) refreshWorkoutCache(uid).then(() => { if (auth.currentUser?.uid === uid) { renderOverallChartAndExercisesList(); if (document.getElementById('exerciseLogSheet')?.classList.contains('open')) renderExerciseLog(); } }).catch(() => { if (auth.currentUser?.uid === uid) showErrorMessage('Workout saved, but the display could not refresh.'); });
+        await getFirestorePersistenceResult();
+        if (auth.currentUser?.uid !== uid) throw Object.assign(new Error('The signed-in account changed.'), { beforeWrite: true });
+        const { exercise, date, repetitions, weight, rpe } = snapshot;
+        const ref = db.collection('workouts').doc(set.firestoreId);
+        if (kind === 'delete') {
+          if (navigator.onLine === false) await ref.delete();
+          else await db.runTransaction(async (transaction) => {
+            const existing = await transaction.get(ref);
+            if (!existing.exists) return;
+            const data = existing.data();
+            const storedDate = data.dayKey || workoutDayKey({ dayKey: null, timestamp: tsToDate(data.timestamp) });
+            if (auth.currentUser?.uid !== uid || data.userId !== uid || data.exercise !== snapshot.exercise || storedDate !== snapshot.date || data.weight !== snapshot.weight || data.repetitions !== snapshot.repetitions || (data.rpe ?? null) !== (snapshot.rpe ?? null)) throw Object.assign(new Error('This set no longer matches the saved workout. Refresh history before deleting it.'), { code: 'conflict' });
+            transaction.delete(ref);
+          });
+        } else {
+          const metrics = calculateWorkoutMetrics({ repetitions, weight, rpe });
+          if (kind === 'update') {
+            await db.runTransaction(async (transaction) => {
+              const existing = await transaction.get(ref);
+              const data = existing.data(), expected = set.confirmed;
+              if (!existing.exists || !expected || data.userId !== uid || data.exercise !== expected.exercise || data.dayKey !== expected.date || data.weight !== expected.weight || data.repetitions !== expected.repetitions || (data.rpe ?? null) !== (expected.rpe ?? null)) throw Object.assign(new Error('This set changed in the workout editor. Check history before discarding this draft row.'), { code: 'conflict' });
+              if (auth.currentUser?.uid !== uid) throw Object.assign(new Error('The signed-in account changed.'), { beforeWrite: true });
+              transaction.update(ref, { repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+            });
+          } else {
+            await ref.set({ userId: uid, exercise, exerciseDisplay: getExerciseDisplayNameFromKey(exercise), repetitions, weight, rpe, e1RM: metrics.e1RM, intensityVolume: metrics.intensityVolume, setNumber: prepared, dayKey: date, timestamp: firebase.firestore.Timestamp.fromDate(new Date(set.startedAt || Date.now())), setType: 'normal', groupId: null, groupPosition: null, trainingMode: true, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+          }
+        }
+        if (auth.currentUser?.uid === uid) refreshWorkoutCache(uid).then(() => { if (auth.currentUser?.uid === uid) { renderOverallChartAndExercisesList(); if (document.getElementById('exerciseLogSheet')?.classList.contains('open')) renderExerciseLog(); } }).catch(() => { if (auth.currentUser?.uid === uid) showErrorMessage('Workout saved, but the display could not refresh.'); });
       }
       async function reconcileTrainingSet({ uid, set, snapshot }) {
-       const result = await db.collection('workouts').where('userId', '==', uid).get({ source: 'server' });
-       const document = result.docs.find((item) => item.id === set.firestoreId);
-       if (!document) return false;
-       const data = document.data();
-       return data.exercise === snapshot.exercise && data.dayKey === snapshot.date && data.weight === snapshot.weight && data.repetitions === snapshot.repetitions && (data.rpe ?? null) === (snapshot.rpe ?? null);
+        await getFirestorePersistenceResult();
+        const result = await db.collection('workouts').doc(set.firestoreId).get({ source: 'server' });
+        if (!result.exists) return set.pending?.kind === 'delete' ? true : false;
+        const data = result.data();
+        if (data.userId !== uid) return 'conflict';
+        const matches = (expected) => !!expected && data.exercise === expected.exercise && data.dayKey === expected.date && data.weight === expected.weight && data.repetitions === expected.repetitions && (data.rpe ?? null) === (expected.rpe ?? null);
+        if (matches(snapshot)) return set.pending?.kind === 'delete' ? 'not-applied' : true;
+        if (set.pending?.kind === 'update' && matches(set.confirmed)) return 'not-applied';
+        return 'conflict';
       }
       function updateTrainingStatus(state) {
        if (!trainingMode) return;
@@ -1720,7 +1778,9 @@ setupPwa();
        });
        if (needsRender && state.active) renderTrainingMode(state);
        const statuses = state.sets.map(trainingMode.status);
-       document.getElementById('trainingModeStatus').textContent = statuses.includes('Error') ? 'Error' : statuses.includes('Saving') ? 'Saving' : statuses.length && statuses.every((status) => status === 'Saved') ? 'Saved' : 'Unsaved';
+       const summary = statuses.includes('Conflict') ? 'Conflict needs review' : statuses.includes('Error') ? 'Save needs attention' : statuses.includes('Pending synchronization') ? 'Pending synchronization' : statuses.length && statuses.every((status) => status === 'Saved to Firebase') ? 'Saved to Firebase' : statuses.length && statuses.every((status) => status === 'Saved locally' || status === 'Unsaved') ? 'Saved locally' : statuses.length ? 'Saved locally' : '';
+        const connection = navigator.onLine === false ? 'Offline' : cachedWorkoutSource === 'cache' ? 'Cached history' : '';
+        document.getElementById('trainingModeStatus').textContent = [summary, connection].filter(Boolean).join(' · ');
       }
       function updateTrainingTimer({ detail }) { if (!restTimerValue) return; const seconds = Math.max(0, detail.remaining); restTimerValue.textContent = !detail.started ? 'Ready' : seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : 'Rest complete'; restTimerState.textContent = detail.paused ? 'Paused' : !detail.started || seconds ? 'Rest timer' : 'Ready for the next set'; restTimerPauseButton.textContent = detail.paused ? 'Resume' : 'Pause'; }
       document.addEventListener('gymjournal:timer', updateTrainingTimer);
@@ -1733,7 +1793,8 @@ setupPwa();
         try {
           if (!trainingLock) trainingLock = await acquireWorkoutLock(uid);
           if (auth.currentUser?.uid !== uid) { releaseTrainingLock(); return; }
-          trainingMode.start(''); openBottomSheet(trainingModeSheet);
+          await trainingMode.start('');
+          openBottomSheet(trainingModeSheet);
           renderTrainingMode(trainingMode.state);
         } catch (error) { releaseTrainingLock(); showErrorMessage(error.message); }
         finally { trainingStarting = false; }
@@ -1919,6 +1980,14 @@ setupPwa();
        hideElementForA11y(loginOverlay);
        unlockAppAfterLogin();
         resendVerificationButton.style.display = 'none';
+        if (firestorePersistenceResult?.timedOut) {
+         userStatusParagraph.textContent = `Logged in as ${user.email || 'your account'}`;
+         accountPill.textContent = 'Logged in';
+         setAccountStatusUi(true);
+         loginHintTraining.style.display='none'; loginHintProgress.style.display='none'; loginHintSets.style.display='none';
+         updateContextualActions();
+         return;
+        }
         try {
           const userRef = db.collection('users').doc(user.uid);
           const snap = await userRef.get();
@@ -1963,7 +2032,7 @@ setupPwa();
        forceAccountButtonsToViewMode();
        setAccountEditMode(false);
        loginHintTraining.style.display='block'; loginHintProgress.style.display='block'; loginHintSets.style.display='block';
-       clientSideExercisesMap.clear(); cachedAllWorkouts=[]; cachedUserId=null; activeExerciseKey=null; currentUserProfile=null;
+       clientSideExercisesMap.clear(); cachedAllWorkouts=[]; cachedUserId=null; cachedWorkoutSource='unavailable'; activeExerciseKey=null; currentUserProfile=null;
        exercisesListUl.innerHTML=''; exerciseSearchInput.value=''; progressExerciseSearch.value=''; setsExerciseSearch.value=''; createExerciseSearch.value=''; setsDaySelect.innerHTML='<option value="">-- Select a day --</option>'; createExerciseList.innerHTML=''; progressExerciseList.innerHTML=''; setsExerciseList.innerHTML=''; clearChartsForLoggedOutState();
        closeDrawer();
        closeAccountSheet();
@@ -2114,7 +2183,7 @@ setupPwa();
         try {
           if (!manualWorkoutLock) throw new Error('Close and reopen the workout form before discarding its recovery record.');
           if (!window.confirm('Check workout history first. A previous save may still reach the server. Discarding this recovery record does not cancel it; entering it again could create duplicates. Discard anyway?')) return;
-          localStorage.removeItem(workoutIntentKey(uid));
+          await workoutStorage.deleteDraft(uid, 'manual');
           await openCreateModal();
         } catch (error) { showErrorMessage(error.message); }
       });
@@ -2166,7 +2235,7 @@ setupPwa();
         releaseTrainingLock();
         trainingOwner = user?.uid || null;
         renderRequestIds.progress += 1; renderRequestIds.sets += 1;
-        clientSideExercisesMap.clear(); cachedAllWorkouts = []; cachedUserId = null; activeExerciseKey = null; currentUserProfile = null;
+        clientSideExercisesMap.clear(); cachedAllWorkouts = []; cachedUserId = null; cachedWorkoutSource = 'unavailable'; activeExerciseKey = null; currentUserProfile = null;
         editWorkoutId = null;
         editWorkoutModal.classList.remove('open'); hideElementForA11y(editWorkoutModal);
         [editExerciseInput, editRepsInput, editWeightInput, editRpeInput, createExerciseSearch, createRepetitionsInput, createWeightInput, createRpeInput, exerciseSearchInput, progressExerciseSearch, setsExerciseSearch].forEach((input) => { input.value = ''; });
@@ -2188,6 +2257,12 @@ setupPwa();
         syncUiForLoggedOutUser();
         return;
        }
+       const persistenceResult = await getFirestorePersistenceResult();
+       if (auth.currentUser?.uid !== user.uid) return;
+       if (!persistenceResult.enabled && !persistenceResult.timedOut && !persistenceWarningShown) {
+        persistenceWarningShown = true;
+        showErrorMessage('Firebase cache is temporary on this browser. Offline history may be unavailable.');
+       }
        if (user) {
         if (!user.emailVerified) {
          if (isRegisteringAccount) return;
@@ -2199,6 +2274,19 @@ setupPwa();
          }
          return;
         }
+        try {
+         const migration = await workoutStorage.migrateLegacyUser(user.uid);
+         if (migration.fallback) showErrorMessage('IndexedDB is unavailable. Drafts use browser storage and may be cleared by the device; offline recovery is not guaranteed.');
+         if (migration.conflicts.length) showErrorMessage('An older workout recovery record was kept unchanged because it differs from local data. Check it before clearing device data.');
+         if (navigator.onLine !== false && !persistenceResult.timedOut) {
+          const manualIntent = await workoutStorage.getDraft(user.uid, 'manual').catch(() => null);
+          if (manualIntent?.phase === 'saving') {
+           try { if (await reconcileWorkoutIntent(user.uid, manualIntent)) await workoutStorage.deleteDraft(user.uid, 'manual'); }
+           catch { /* Keep uncertain intents until the server can be checked. */ }
+          }
+         }
+        } catch (error) { showErrorMessage(error.message || 'Local workout recovery could not be initialized. Online features remain available.'); }
+        if (auth.currentUser?.uid !== user.uid) return;
         await syncUiForAuthenticatedUser(user);
         if (onboarding && auth.currentUser?.uid === user.uid) requestAnimationFrame(() => onboarding.start({ source: "automatic", user }));
        }
@@ -2343,12 +2431,20 @@ setupPwa();
        closeWeight: () => closeBottomSheet(featureDom.weightSheet)
       });
 
-      trainingMode = createTrainingMode({ db, auth, getExercises: () => clientSideExercisesMap, getPreviousSession: () => [], calculateMetrics: calculateWorkoutMetrics, prepareSet: prepareTrainingSet, saveSet: saveTrainingSet, reconcileSet: reconcileTrainingSet, onChange: updateTrainingStatus, onError: (error) => showErrorMessage(error.message || 'Training could not be saved.') });
+      trainingMode = createTrainingMode({ db, auth, storage: workoutStorage, getExercises: () => clientSideExercisesMap, getPreviousSession: () => [], calculateMetrics: calculateWorkoutMetrics, prepareSet: prepareTrainingSet, saveSet: saveTrainingSet, reconcileSet: reconcileTrainingSet, onChange: updateTrainingStatus, onError: (error) => showErrorMessage(error.message || 'Training could not be saved.') });
+      window.addEventListener('online', () => {
+       updateTrainingStatus(trainingMode?.state);
+       if (trainingMode?.state.sets.length) trainingMode.flush().catch((error) => showErrorMessage(error.message || 'Workout synchronization is still pending.'));
+      });
+      window.addEventListener('offline', () => updateTrainingStatus(trainingMode?.state));
 
       function getMyGymJournalLocalStorageKeys(uid) {
        return ['gymJournal:weightUnit','gymJournal:defaultPeriod','gymJournal:restDuration',`gymJournal:trainingDraft:${uid}`,`gymJournal:workoutIntent:${uid}`,`gymJournal:onboardingCompleted:${uid}`];
       }
-      function clearMyGymJournalLocalData(uid) { getMyGymJournalLocalStorageKeys(uid).forEach((key) => localStorage.removeItem(key)); }
+      async function clearMyGymJournalLocalData(uid) {
+        await workoutStorage.clearUserData(uid);
+        getMyGymJournalLocalStorageKeys(uid).forEach((key) => localStorage.removeItem(key));
+      }
       function toPortableValue(value) {
        if (value && typeof value.toDate === 'function') return value.toDate().toISOString();
        if (Array.isArray(value)) return value.map(toPortableValue);
@@ -2359,13 +2455,16 @@ setupPwa();
        const user = auth.currentUser;
        if (!user) { showErrorMessage('Please log in first.'); return; }
        try {
-        const [profileSnap, workoutsSnap, exercisesSnap, bodyWeightsSnap] = await Promise.all([
+        const [profileSnap, workoutsSnap, exercisesSnap, bodyWeightsSnap, trainingDraft, manualIntent, localOperations] = await Promise.all([
          db.collection('users').doc(user.uid).get(),
          db.collection('workouts').where('userId', '==', user.uid).get(),
          db.collection('users').doc(user.uid).collection('exercises').get(),
          db.collection('users').doc(user.uid).collection('bodyWeights').get(),
+         workoutStorage.getDraft(user.uid, 'training'),
+         workoutStorage.getDraft(user.uid, 'manual'),
+         workoutStorage.listOperations(user.uid),
         ]);
-        const data = { schemaVersion: 1, exportedAt: new Date().toISOString(), profile: toPortableValue(profileSnap.data() || {}), workouts: workoutsSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), exercises: exercisesSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), bodyWeights: bodyWeightsSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), localPreferences: Object.fromEntries(['gymJournal:weightUnit','gymJournal:defaultPeriod','gymJournal:restDuration',`gymJournal:trainingDraft:${user.uid}`,`gymJournal:workoutIntent:${user.uid}`,`gymJournal:onboardingCompleted:${user.uid}`].map((key) => [key, localStorage.getItem(key)])) };
+        const data = { schemaVersion: 2, exportedAt: new Date().toISOString(), firestoreSource: workoutsSnap.metadata?.fromCache ? 'cache' : 'server', profile: toPortableValue(profileSnap.data() || {}), workouts: workoutsSnap.docs.map((doc) => ({ id: doc.id, pendingSync: Boolean(doc.metadata?.hasPendingWrites), ...toPortableValue(doc.data()) })), exercises: exercisesSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), bodyWeights: bodyWeightsSnap.docs.map((doc) => ({ id: doc.id, ...toPortableValue(doc.data()) })), localRecovery: toPortableValue({ trainingDraft, manualIntent, operations: localOperations, legacyRecords: Object.fromEntries([`gymJournal:trainingDraft:${user.uid}`,`gymJournal:workoutIntent:${user.uid}`].map((key) => [key, localStorage.getItem(key)])) }), localPreferences: Object.fromEntries(['gymJournal:weightUnit','gymJournal:defaultPeriod','gymJournal:restDuration',`gymJournal:onboardingCompleted:${user.uid}`].map((key) => [key, localStorage.getItem(key)])) };
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `mygymjournal-data-${new Date().toISOString().slice(0,10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 0); showSuccessMessage('Your data export was downloaded.');
        } catch (error) { console.error('[privacy] export failed', error?.code || 'unknown'); showErrorMessage('Could not export your data. Please try again.'); }
       }
@@ -2375,7 +2474,14 @@ setupPwa();
        try {
         release = await acquireWorkoutLock(uid);
         if (auth.currentUser?.uid !== uid) return;
-        if (window.confirm('Clear drafts and preferences from this device? Unsaved or unconfirmed workouts and their recovery information will be lost. A pending save may still reach the server.')) { trainingMode?.reset(); clearMyGymJournalLocalData(uid); syncRestDurationControls(); openAccountSheet(); showSuccessMessage('Local MyGymJournal data cleared.'); }
+        const operations = await workoutStorage.listOperations(uid);
+        const unresolved = operations.filter((operation) => operation.status !== 'confirmed').length;
+        const warning = unresolved ? ` ${unresolved} workout operation(s) are not confirmed in Firebase and will be removed. A pending write may still reach the server.` : ' Any unconfirmed workout drafts will be removed.';
+        if (window.confirm(`Clear drafts and preferences from this device?${warning} This cannot be undone.`)) {
+          trainingMode?.reset();
+          await clearMyGymJournalLocalData(uid);
+          syncRestDurationControls(); openAccountSheet(); showSuccessMessage('Local MyGymJournal data cleared.');
+        }
        } catch (error) { showErrorMessage(error.message); } finally { release?.(); }
       }
 

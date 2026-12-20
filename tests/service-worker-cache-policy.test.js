@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import '../public/sw-cache-policy.js';
 
 const { isCacheableResponse } = globalThis.MyGymJournalCachePolicy;
@@ -24,4 +25,12 @@ test('rejects redirected SSO, API, Firebase, and credential-bearing responses', 
   assert.equal(isCacheableResponse(request(`${origin}/__/firebase/init.json`), response(), origin), false);
   assert.equal(isCacheableResponse(request(`${origin}/__/auth/handler`), response(), origin), false);
   assert.equal(isCacheableResponse(request(`${origin}/file?token=secret`), response(), origin), false);
+});
+
+test('the service worker discovers bundled assets and pins navigation to its installed shell', () => {
+  const worker = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  assert.match(worker, /assetPathsFromHtml\(await indexResponse\.clone\(\)\.text\(\)\)/);
+  assert.match(worker, /const required = \[\.\.\.new Set\(\[\.\.\.REQUIRED_SHELL, \.\.\.assetPaths\]\)\]/);
+  assert.match(worker, /request\.mode === 'navigate'[\s\S]*?cache\.match\('\/index\.html'\)/);
+  assert.match(worker, /mygymjournal-shell-v5/);
 });

@@ -44,9 +44,9 @@ test('rapid saves use one durable ID and wait for confirmation', async () => {
   assert.equal(savedDraft.sets[0].firestoreId, row.firestoreId);
   const one = h.mode.flush(), two = h.mode.flush();
   await Promise.resolve();
-  assert.equal(one, two); assert.equal(calls.length, 1); assert.equal(h.mode.status(row), 'Saving');
+  assert.equal(one, two); assert.equal(calls.length, 1); assert.equal(h.mode.status(row), 'Pending synchronization');
   pending.resolve(); await one;
-  assert.equal(h.mode.status(row), 'Saved'); assert.equal(calls[0].set.firestoreId, row.firestoreId);
+  assert.equal(h.mode.status(row), 'Saved to Firebase'); assert.equal(calls[0].set.firestoreId, row.firestoreId);
   h.mode.reset();
 });
 
@@ -60,7 +60,7 @@ test('edits during and after a save update the original document', async () => {
   await h.mode.flush();
   assert.deepEqual(calls.map((call) => call.kind), ['create', 'update']);
   assert.equal(calls[0].set.firestoreId, calls[1].set.firestoreId);
-  assert.equal(calls[1].snapshot.weight, 60); assert.equal(h.mode.status(row), 'Saved');
+  assert.equal(calls[1].snapshot.weight, 60); assert.equal(h.mode.status(row), 'Saved to Firebase');
   h.mode.reset();
 });
 
@@ -72,7 +72,7 @@ test('reload during an interrupted save keeps identity and does not create again
   const restored = harness({ storage: h.storage, reconcileSet: async () => false });
   restored.mode.start();
   assert.equal(restored.mode.state.sets[0].firestoreId, row.firestoreId);
-  assert.equal(restored.mode.status(restored.mode.state.sets[0]), 'Error');
+  assert.equal(restored.mode.status(restored.mode.state.sets[0]), 'Pending synchronization');
   await assert.rejects(restored.mode.flush(), /unconfirmed/);
   assert.equal(restored.writes.length, 0); assert.ok(saved);
   restored.mode.reset(); wait.resolve(); await inFlight;
@@ -84,7 +84,7 @@ test('reload recognizes a matching committed write without a duplicate', async (
   const restored = harness({ storage: h.storage, reconcileSet: async () => true });
   restored.mode.start(); await restored.mode.flush();
   assert.equal(restored.mode.state.sets[0].firestoreId, row.firestoreId);
-  assert.equal(restored.mode.status(restored.mode.state.sets[0]), 'Saved'); assert.equal(restored.writes.length, 0);
+  assert.equal(restored.mode.status(restored.mode.state.sets[0]), 'Saved to Firebase'); assert.equal(restored.writes.length, 0);
   restored.mode.reset(); wait.resolve(); await inFlight;
 });
 
@@ -100,7 +100,7 @@ test('network errors retain the pending intent and are not reported as saved', a
   const h = harness({ saveSet: async () => { throw Object.assign(new Error('network interrupted'), { code: 'unavailable' }); } });
   h.mode.start('squat'); const row = complete(h.mode);
   await assert.rejects(h.mode.flush(), /network interrupted/);
-  assert.equal(h.mode.status(row), 'Error');
+  assert.equal(h.mode.status(row), 'Pending synchronization');
   const draft = JSON.parse(h.storage.getItem('gymJournal:trainingDraft:alice'));
   assert.equal(draft.sets[0].phase, 'uncertain'); assert.equal(draft.sets[0].firestoreId, row.firestoreId);
   h.mode.reset();
@@ -110,7 +110,7 @@ test('storage failure prevents Firestore writes', async () => {
   const storage = new MemoryStorage(); let fail = false;
   const original = storage.setItem.bind(storage); storage.setItem = (...args) => { if (fail) throw new Error('quota'); original(...args); };
   const h = harness({ storage }); h.mode.start('squat'); const row = complete(h.mode); fail = true;
-  await assert.rejects(h.mode.flush(), /draft on this device/); assert.equal(h.writes.length, 0); assert.notEqual(h.mode.status(row), 'Saved'); h.mode.reset();
+  await assert.rejects(h.mode.flush(), /draft on this device/); assert.equal(h.writes.length, 0); assert.notEqual(h.mode.status(row), 'Saved to Firebase'); h.mode.reset();
 });
 
 test('legacy drafts retain existing IDs and reconcile before writing', async () => {
@@ -119,7 +119,7 @@ test('legacy drafts retain existing IDs and reconcile before writing', async () 
   const h = harness({ storage, reconcileSet: async ({ set }) => set.firestoreId === 'old-firestore-id' });
   h.mode.start(); await h.mode.flush();
   assert.equal(h.mode.state.sets[0].firestoreId, 'old-firestore-id');
-  assert.equal(h.mode.status(h.mode.state.sets[0]), 'Saved'); assert.equal(h.writes.length, 0); h.mode.reset();
+  assert.equal(h.mode.status(h.mode.state.sets[0]), 'Saved to Firebase'); assert.equal(h.writes.length, 0); h.mode.reset();
 });
 
 test('complete inputs without an exercise are not saved', async () => {
@@ -150,7 +150,7 @@ test('pre-write failures can be retried without an uncertain intent', async () =
   h.mode.start('squat'); const row = complete(h.mode);
   await assert.rejects(h.mode.flush(), /offline before write/);
   assert.equal(row.pending, undefined); assert.equal(row.phase, 'error');
-  await h.mode.flush(); assert.equal(h.mode.status(row), 'Saved'); assert.equal(h.writes.length, 1); h.mode.reset();
+  await h.mode.flush(); assert.equal(h.mode.status(row), 'Saved to Firebase'); assert.equal(h.writes.length, 1); h.mode.reset();
 });
 
 test('a confirmed rejection can be corrected and retried with the same ID', async () => {
@@ -159,7 +159,7 @@ test('a confirmed rejection can be corrected and retried with the same ID', asyn
   h.mode.start('squat'); const row = complete(h.mode); const id = row.firestoreId;
   await assert.rejects(h.mode.flush(), /rejected/); assert.equal(row.pending, null);
   h.mode.updateSet(row.id, { weight: '55' }); await h.mode.flush();
-  assert.equal(row.firestoreId, id); assert.equal(h.mode.status(row), 'Saved'); h.mode.reset();
+  assert.equal(row.firestoreId, id); assert.equal(h.mode.status(row), 'Saved to Firebase'); h.mode.reset();
 });
 
 test('post-commit storage failure keeps the in-memory confirmation', async () => {
@@ -167,7 +167,7 @@ test('post-commit storage failure keeps the in-memory confirmation', async () =>
   const original = storage.setItem.bind(storage); storage.setItem = (...args) => { if (fail) throw new Error('quota'); original(...args); };
   const h = harness({ storage, saveSet: async () => { fail = true; } });
   h.mode.start('squat'); const row = complete(h.mode); await h.mode.flush();
-  assert.equal(h.mode.status(row), 'Saved'); assert.equal(row.pending, null); h.mode.reset();
+  assert.equal(h.mode.status(row), 'Saved to Firebase'); assert.equal(row.pending, null); h.mode.reset();
 });
 
 test('switching exercises keeps each row bound and preserves saved IDs', async () => {
@@ -187,7 +187,7 @@ test('multi-exercise drafts restore saved and incomplete rows under their origin
   h.mode.setExercise('press'); const partial = h.mode.addSet(); h.mode.updateSet(partial.id, { weight: '12' });
   await h.mode.leave(); h.mode.reset(); h.mode.start();
   assert.deepEqual(h.mode.state.sets.map(row => [row.boundExercise, row.firestoreId]), [['squat', first.firestoreId], ['press', partial.firestoreId]]);
-  assert.equal(h.mode.status(h.mode.state.sets[0]), 'Saved');
+  assert.equal(h.mode.status(h.mode.state.sets[0]), 'Saved to Firebase');
   await assert.rejects(h.mode.finish(), /incomplete/); h.mode.reset();
 });
 
@@ -196,7 +196,7 @@ test('out-of-range RPE cannot be saved, and legacy zero remains zero', async () 
   h.mode.updateSet(row.id, { rpe: '11' }); await h.mode.flush();
   assert.equal(h.writes.length, 0); await assert.rejects(h.mode.finish(), /incomplete/);
   h.mode.updateSet(row.id, { rpe: '0' }); await h.mode.flush(); h.mode.reset(); h.mode.start();
-  assert.equal(h.mode.state.sets[0].rpe, '0'); assert.equal(h.mode.status(h.mode.state.sets[0]), 'Saved'); h.mode.reset();
+  assert.equal(h.mode.state.sets[0].rpe, '0'); assert.equal(h.mode.status(h.mode.state.sets[0]), 'Saved to Firebase'); h.mode.reset();
 });
 
 test('selecting an exercise binds an existing partial row across switches', () => {
@@ -222,7 +222,7 @@ test('leaving starts autosave without waiting for server confirmation', async ()
   h.mode.start('squat'); const row = complete(h.mode); await h.mode.leave();
   await Promise.resolve(); assert.equal(calls.length, 1); assert.equal(h.mode.state.active, false);
   assert.equal(row.phase, 'saving'); assert.ok(h.storage.getItem('gymJournal:trainingDraft:alice'));
-  pending.resolve(); await h.mode.flush(); assert.equal(h.mode.status(row), 'Saved'); h.mode.reset();
+  pending.resolve(); await h.mode.flush(); assert.equal(h.mode.status(row), 'Saved to Firebase'); h.mode.reset();
 });
 
 test('legacy rows without IDs require explicit discard and are never retried', async () => {
@@ -336,11 +336,12 @@ test('timer uses elapsed timestamps across background and pause transitions', ()
   } finally { h.mode.reset(); Date.now = originalNow; globalThis.document = originalDocument; }
 });
 
-test('manual workout RPE defaults to 8 and confirmed history refresh bypasses cache', () => {
+test('manual workout RPE defaults to 8 and cached history marks pending writes', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
   assert.match(html, /id="createRpeInput" value="8"/);
-  assert.match(app, /orderBy\('timestamp', 'asc'\)\.get\(\{ source: 'server' \}\)/);
+  assert.match(app, /orderBy\('timestamp', 'asc'\)\.get\(\)/);
+  assert.match(app, /pendingSync: Boolean\(doc\.metadata\?\.hasPendingWrites\)/);
   assert.match(app, /exerciseLogSheet.*classList\.contains\('open'\).*renderExerciseLog\(\)/);
 });
 

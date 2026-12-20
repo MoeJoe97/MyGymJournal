@@ -18,8 +18,8 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="/assets/index-CJRN33h7.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-BP3OBbPQ.css">
+    <script type="module" crossorigin src="/assets/index-CoCGjwt5.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BW3gYUv7.css">
   </head>
   <body>
     <div class="app">
@@ -176,6 +176,7 @@
           <li><button class="menu-item" id="menuStartWorkout" type="button">Start / continue workout</button></li>
           <li><button class="menu-item" id="menuTraining" type="button" aria-current="page">Training overview</button></li>
           <li><button class="menu-item" id="menuExerciseLog" type="button">Workout history</button></li>
+          <li><button class="menu-item" id="menuTabata" type="button">Tabata timer</button></li>
         </ul></li>
         <li class="menu-group"><h3>Progress</h3><ul>
           <li><button class="menu-item" id="menuProgress" type="button">Progress overview</button></li>
@@ -194,6 +195,17 @@
       </ul></nav></div>
     </aside>
 
+    <section id="tabataSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="tabataTitle" aria-hidden="true" inert tabindex="-1">
+      <div class="sheet-handle"></div><div class="sheet-header"><h2 id="tabataTitle" class="headline">Tabata timer</h2><button id="closeTabata" class="link-btn muted" type="button">Close</button></div>
+      <div class="sheet-body tabata-content">
+        <div class="tabata-display"><p id="tabataPhase" class="tabata-phase">Ready</p><div id="tabataCountdown" class="tabata-countdown" aria-label="Time remaining">0:20</div><p id="tabataRound">Round 1 of 8</p></div>
+        <div class="tabata-settings"><label>Work (seconds)<input id="tabataWork" type="number" min="1" max="3600" value="20" inputmode="numeric"></label><label>Rest (seconds)<input id="tabataRest" type="number" min="1" max="3600" value="10" inputmode="numeric"></label><label>Rounds<input id="tabataRounds" type="number" min="1" max="100" value="8" inputmode="numeric"></label></div>
+        <label class="tabata-sound"><input id="tabataSound" type="checkbox" checked> Sound cues and countdown</label>
+        <p id="tabataError" role="alert"></p><div class="actions"><button id="tabataStart" class="link-btn accent" type="button">Start</button><button id="tabataPause" class="link-btn accent" type="button" hidden>Pause</button><button id="tabataReset" class="link-btn muted" type="button">Reset</button></div>
+        <p class="subtle">Timing catches up when you return. Background sound may be paused by your device.</p>
+      </div>
+    </section>
+
       <div id="createModal" class="modal" aria-hidden="true" data-tour="create-content">
       <div class="modal-overlay" id="createModalOverlay"></div><div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="createModalTitle">
         <div class="modal-header"><div id="createModalTitle" class="modal-title">Create Workout Entry</div><button id="createModalClose" class="modal-close" type="button">Close</button></div>
@@ -205,10 +217,10 @@
         <div class="grid" style="grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px">
           <div><label for="createRepetitionsInput">Repetitions</label><input type="number" id="createRepetitionsInput" placeholder="e.g. 8" /></div>
           <div><label for="createWeightInput">Weight (kg)</label><input type="number" id="createWeightInput" placeholder="e.g. 80" step="0.1" /></div>
-          <div><label for="createRpeInput">RPE (0-10)</label><input type="number" id="createRpeInput" placeholder="e.g. 8" min="0" max="10" /></div>
+          <div><label for="createRpeInput">RPE (0-10)</label><input type="number" id="createRpeInput" value="8" placeholder="e.g. 8" min="0" max="10" /></div>
         </div></div>
         <div id="advancedSetEditor" class="advanced-set-editor" hidden><div id="advancedSetRows" class="advanced-set-rows"></div><button id="addAdvancedSetRowButton" class="link-btn accent" type="button">Add Exercise</button><p id="advancedSetHelp" class="subtle advanced-set-help"></p></div>
-        <div class="actions" style="margin-top: 12px"><button id="createSaveButton" class="link-btn accent" type="button">Save</button><button id="createCancelButton" class="link-btn muted" type="button">Cancel</button></div>
+        <div class="actions" style="margin-top: 12px"><button id="createSaveButton" class="link-btn accent" type="button">Save</button><button id="discardWorkoutIntentButton" class="link-btn muted" type="button" hidden>Discard recovery record</button><button id="createCancelButton" class="link-btn muted" type="button">Cancel</button></div>
       </div>
     </div>
 
@@ -217,7 +229,7 @@
       <label for="editExerciseInput">Exercise</label><input type="text" id="editExerciseInput" disabled />
       <label for="editRepsInput">Repetitions</label><input type="number" id="editRepsInput" />
       <label for="editWeightInput">Weight (kg)</label><input type="number" id="editWeightInput" step="0.1" />
-      <label for="editRpeInput">RPE</label><input type="number" id="editRpeInput" min="0" max="10" />
+      <label for="editRpeInput">RPE (optional, 0–10)</label><input type="number" id="editRpeInput" min="0" max="10" step="any" />
       <div class="actions"><button id="editSaveButton" class="link-btn accent" type="button">Save</button><button id="editCancelButton" class="link-btn muted" type="button">Cancel</button></div>
     </div></div>
 
@@ -241,7 +253,7 @@
 
     <div id="closeAccountOverlay" class="close-account-overlay" aria-hidden="true" style="display:none;visibility:hidden;pointer-events:none;"><div class="close-account-panel" role="dialog" aria-modal="true" aria-labelledby="closeAccountTitle">
       <div class="close-account-header"><h2 id="closeAccountTitle" class="close-account-title">Delete account</h2><button id="closeAccountOverlayX" class="close-account-close" type="button" aria-label="Close">×</button></div>
-      <p class="close-account-text">Please enter your current password to confirm account deletion. This client-side process is non-atomic: data cleanup happens before the sign-in account is deleted, so a failure can leave an account without its data. If an error occurs, keep the account and retry; cleanup can be repeated, but completion is shown only after both steps succeed.</p>
+      <p class="close-account-text">Please enter your current password to confirm account deletion. Unsynchronized workout drafts and pending operations stored on this device will also be removed and may not have reached Firebase; export anything you need first. This client-side process is non-atomic: data cleanup happens before the sign-in account is deleted, so a failure can leave an account without its data. If an error occurs, keep the account and retry; cleanup can be repeated, but completion is shown only after both steps succeed.</p>
       <label for="closeAccountPasswordInput">Password</label><input id="closeAccountPasswordInput" type="password" placeholder="Enter current password" />
       <div id="closeAccountError" class="close-account-inline-error"></div><div class="close-account-row"><button id="cancelCloseAccountBtn" class="close-account-cancel-btn" type="button">Cancel</button><button id="confirmCloseAccountBtn" class="close-account-confirm-btn" type="button">Confirm</button></div>
     </div></div>
@@ -263,13 +275,13 @@
         <button id="accountCancelEditBtn" class="account-action-btn danger" type="button" hidden style="all:unset;display:none !important;width:100%;cursor:pointer;color:var(--danger);font-size:12px;line-height:1.45;letter-spacing:0.38px;padding:6px 0;background:transparent;border:none;box-shadow:none;text-align:left;font-weight:700;">Cancel changes</button>
         <div class="account-section-title">Training preferences</div><div class="settings-grid"><label for="weightUnitSelect">Weight unit</label><select id="weightUnitSelect"><option value="kg">kg</option><option value="lb">lb</option></select><label for="defaultPeriodSelect">Default chart period</label><select id="defaultPeriodSelect"><option value="day">Day</option><option value="week">Week</option><option value="month">Month</option><option value="year">Year</option><option value="max">Max</option></select><label for="restDurationSelect">Default rest time</label><select id="restDurationSelect"><option value="60">60 seconds</option><option value="90">90 seconds</option><option value="120">120 seconds</option><option value="180">180 seconds</option></select><label for="installAppButton">App</label><button id="installAppButton" class="account-action-btn neutral" type="button" hidden>Install app</button></div>
         <button id="accountResetPasswordBtn" class="account-action-btn neutral" type="button" style="all:unset;display:block;width:100%;cursor:pointer;color:var(--text);font-size:12px;line-height:1.45;letter-spacing:0.38px;padding:6px 0;background:transparent;border:none;box-shadow:none;text-align:left;">Reset password</button>
-        <div class="account-section-title">Privacy &amp; Legal</div><p class="subtle">Training drafts and app preferences may be stored locally on this device so that the app can restore your session and settings.</p><p class="legal-links"><a href="./privacy.html">Privacy Policy</a><a href="./imprint.html">Imprint</a><a href="./terms.html">Terms of Use</a></p><button id="exportDataButton" class="account-action-btn neutral" type="button">Export My Data</button><button id="clearLocalDataButton" class="account-action-btn neutral" type="button">Clear Local Data</button>
+        <div class="account-section-title">Privacy &amp; Legal</div><p class="subtle">Training drafts and pending workout operations are stored on this device for offline recovery. Browser storage can be cleared by the device; export unsynchronized data before clearing local data or deleting your account.</p><p class="legal-links"><a href="./privacy.html">Privacy Policy</a><a href="./imprint.html">Imprint</a><a href="./terms.html">Terms of Use</a></p><button id="exportDataButton" class="account-action-btn neutral" type="button">Export My Data</button><button id="clearLocalDataButton" class="account-action-btn neutral" type="button">Clear Local Data</button>
         <button id="accountDeleteBtn" class="account-action-btn danger" type="button" style="all:unset;display:block;width:100%;cursor:pointer;color:var(--danger);font-size:12px;line-height:1.45;letter-spacing:0.38px;padding:6px 0;background:transparent;border:none;box-shadow:none;text-align:left;font-weight:700;">Close account</button>
       </div></div>
       <div class="account-section card" id="accountLoggedOutSection" style="display:none;"><div class="account-section-title">Not logged in</div><p class="subtle">Use the login / registration overlay to sign in or create a new account.</p></div>
     </div></div></div>
 
-    <div id="trainingModeSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="trainingModeTitle" aria-hidden="true" inert tabindex="-1"><div class="sheet-handle"></div><div class="sheet-header"><div id="trainingModeTitle" class="headline">Training mode</div><button id="leaveTrainingModeButton" class="link-btn muted" type="button">Leave</button></div><div class="sheet-body"><div class="training-mode-shell"><div class="training-mode-meta"><select id="trainingModeExercise" aria-label="Training exercise"><option value="">Select an exercise</option></select><span id="trainingModeDate"></span></div><div id="previousSessionCard" class="previous-session-card" hidden></div><div id="suggestedSetCard" class="suggested-set-card" hidden></div><div id="restTimerCard" class="rest-timer-card"><strong id="restTimerValue">Ready</strong><span id="restTimerState">Rest timer</span><button id="restTimerAddButton" type="button">+30 sec</button><button id="restTimerPauseButton" type="button">Pause</button></div><div id="trainingSetList" class="training-set-list"></div><button id="addTrainingSetButton" class="link-btn accent" type="button">Add another set</button><button id="finishTrainingButton" class="link-btn muted" type="button">Finish training</button></div></div></div></div>
+    <div id="trainingModeSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="trainingModeTitle" aria-hidden="true" inert tabindex="-1"><div class="sheet-handle"></div><div class="sheet-header"><div id="trainingModeTitle" class="headline">Training mode</div><button id="leaveTrainingModeButton" class="link-btn muted" type="button">Leave</button></div><div class="sheet-body"><div class="training-mode-shell"><div class="training-mode-meta"><select id="trainingModeExercise" aria-label="Select or switch exercise"><option value="">Select an exercise</option></select><span id="trainingModeDate"></span></div><div id="trainingExerciseCreate" class="training-exercise-create" hidden><label for="trainingExerciseName">New exercise name</label><input id="trainingExerciseName" type="text" maxlength="80" autocomplete="off"><div class="training-exercise-create-actions"><button id="saveTrainingExercise" class="link-btn accent" type="button">Save exercise</button><button id="cancelTrainingExercise" class="link-btn muted" type="button">Cancel</button></div><p id="trainingExerciseError" role="alert"></p></div><div id="restTimerCard" class="rest-timer-card"><strong id="restTimerValue">Ready</strong><span id="restTimerState">Rest timer</span><button id="restTimerAddButton" type="button">+30 sec</button><button id="restTimerPauseButton" type="button">Pause</button><div class="training-rest-preference"><label for="trainingRestDurationSelect">Default rest time (next rest)</label><select id="trainingRestDurationSelect"><option value="60">60 seconds</option><option value="90">90 seconds</option><option value="120">120 seconds</option><option value="180">180 seconds</option></select></div></div><div id="trainingSetList" class="training-set-list"></div><button id="addTrainingSetButton" class="link-btn accent" type="button">Add another set</button><button id="finishTrainingButton" class="link-btn muted" type="button">Finish training</button></div></div></div></div>
 
     <div id="exerciseLogSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="exerciseLogTitle" aria-hidden="true" inert tabindex="-1"><div class="sheet-handle"></div><div class="sheet-header"><div id="exerciseLogTitle" class="headline">Workout history</div><button id="closeExerciseLogBtn" class="link-btn muted" type="button">Close</button></div><div class="sheet-body"><ul id="exerciseLogList"></ul></div></div>
 
