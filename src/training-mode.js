@@ -150,7 +150,7 @@ export function createTrainingMode({ db, auth, storage = null, getExercises, get
     Object.assign(set, patch);
     if (state.exercise && (set.weight !== '' || set.repetitions !== '')) { set.boundExercise ||= state.exercise; set.boundDate ||= state.date; }
     if (!set.startedAt && Object.values(patch).some((value) => value !== '')) { set.startedAt = Date.now(); state.timer.startedAt = set.startedAt; state.timer.duration = getDefaultRestDuration(); state.timer.paused = false; state.timer.elapsedBeforePause = 0; refreshTimer(); }
-    if (set.phase === 'error' && !set.pending) set.phase = 'unsaved';
+    if (set.phase === 'error' && set.pending?.kind !== 'delete') { set.pending = null; set.phase = 'unsaved'; }
     scheduleSave();
   };
   const discardSet = async (id) => {
@@ -165,12 +165,18 @@ export function createTrainingMode({ db, auth, storage = null, getExercises, get
     const uid = owner, token = generation;
     const set = state.sets.find((item) => item.id === id);
     if (!set) return;
+    if (set.phase === 'error' && set.pending?.kind === 'delete') set.phase = 'deleting';
     if (set.phase === 'saving') throw new Error('This set is still saving. Wait for confirmation before deleting it.');
     if (set.phase === 'legacy') throw new Error('This recovery row has no stable document ID. Keep it until you verify it in workout history.');
     if (set.phase === 'uncertain') {
       if (!set.pending) throw new Error('This uncertain row has no recovery snapshot. Keep it and verify workout history before removing it.');
       if (!(set.pending.kind === 'create' && globalThis.navigator?.onLine === false)) {
-        const reconciled = await reconcileSet({ uid, set, snapshot: set.pending.snapshot });
+        let reconciled;
+        try { reconciled = await reconcileSet({ uid, set, snapshot: set.pending.snapshot }); }
+        catch (error) {
+          if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') { set.phase = 'error'; await persistSafely(); notify(); }
+          throw error;
+        }
         if (!current(uid, token)) throw new Error('The signed-in account changed.');
         if (!reconciled) throw new Error('This save is still unconfirmed. Keep the recovery row and check workout history before retrying.');
         set.confirmed = set.pending.snapshot; set.pending = null; set.phase = 'unsaved';
@@ -185,8 +191,17 @@ export function createTrainingMode({ db, auth, storage = null, getExercises, get
       if (!await persistSafely()) throw new Error('Could not save the deletion recovery state. The set was not deleted.');
       set.deleteRunning = true;
       notify();
+      if (globalThis.navigator?.onLine === false) {
+        set.deleteRunning = false;
+        notify();
+        return;
+      }
       try { await deleteSavedSet({ uid, set, snapshot: expected }); }
-      catch (error) { set.deleteRunning = false; if (current(uid, token)) { set.phase = 'deleting'; await persistSafely(); notify(); } throw error; }
+      catch (error) {
+        set.deleteRunning = false;
+        if (current(uid, token)) { set.phase = error?.code === 'permission-denied' || error?.code === 'invalid-argument' ? 'error' : 'deleting'; await persistSafely(); notify(); }
+        throw error;
+      }
       if (!current(uid, token)) throw new Error('The signed-in account changed.');
     } else if (set.pending) {
       throw new Error('This set has a pending save. Reconcile it before deleting the recovery row.');
@@ -206,9 +221,15 @@ export function createTrainingMode({ db, auth, storage = null, getExercises, get
         if (!current(uid, token)) throw new Error('The signed-in account changed.');
         if (set.phase === 'legacy') throw new Error('A legacy row has no stable ID and cannot be retried safely. Check history before discarding it.');
         if (set.phase === 'conflict') throw new Error('This set changed in the workout editor. Check history before discarding this draft row.');
+        if (set.phase === 'error' && set.pending) throw new Error('This operation was rejected by Firebase. Correct the values or use the explicit recovery action before trying again.');
         if (set.phase === 'uncertain' || set.phase === 'deleting') {
           if (!set.pending) throw new Error('A previous save cannot be verified automatically. Your draft has been kept.');
-          const result = await reconcileSet({ uid, set, snapshot: set.pending.snapshot });
+          let result;
+          try { result = await reconcileSet({ uid, set, snapshot: set.pending.snapshot }); }
+          catch (error) {
+            if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') { set.phase = 'error'; await persistSafely(); notify(); }
+            throw error;
+          }
           if (!current(uid, token)) throw new Error('The signed-in account changed.');
           if (result === 'conflict' || result === 'Conflict') { set.phase = 'conflict'; persistSafely(); notify(); throw new Error('This workout changed on the server. Review workout history before retrying.'); }
           if (set.pending.kind === 'delete') {
@@ -216,7 +237,11 @@ export function createTrainingMode({ db, auth, storage = null, getExercises, get
             if (result !== 'not-applied') throw new Error('The deletion is still unconfirmed. Your recovery record is retained.');
             set.phase = 'deleting';
             await persist();
-            await saveSet({ uid, set, snapshot: set.pending.snapshot, kind: 'delete' });
+            try { await saveSet({ uid, set, snapshot: set.pending.snapshot, kind: 'delete' }); }
+            catch (error) {
+              if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') set.phase = 'error';
+              await persistSafely(); notify(); throw error;
+            }
             state.sets = state.sets.filter((item) => item !== set); await persistSafely(); notify(); continue;
           }
           if (result === 'not-applied') { set.pending = null; set.phase = 'unsaved'; await persistSafely(); }
@@ -244,7 +269,8 @@ export function createTrainingMode({ db, auth, storage = null, getExercises, get
         catch (error) {
           if (!current(uid, token)) throw new Error('The signed-in account changed.');
           if (error?.code === 'conflict') { set.phase = 'conflict'; set.pending = null; }
-          else if (error?.beforeWrite || error?.code === 'permission-denied' || error?.code === 'invalid-argument') { set.phase = 'error'; set.pending = null; }
+          else if (error?.beforeWrite) { set.phase = 'error'; set.pending = null; }
+          else if (error?.code === 'permission-denied' || error?.code === 'invalid-argument') set.phase = 'error';
           else set.phase = 'uncertain';
           persistSafely(); notify(); throw error;
         }

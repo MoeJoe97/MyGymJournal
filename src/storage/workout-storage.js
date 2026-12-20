@@ -90,7 +90,7 @@ export function createWorkoutStorage({ indexedDB = globalThis.indexedDB, localSt
       const rows = kind === 'training' ? (Array.isArray(value?.sets) ? value.sets : []) : (Array.isArray(value?.entries) ? value.entries : []);
       const existingRequest = operations.index('ownerKind').getAll([uid, kind]);
       existingRequest.onsuccess = () => {
-        existingRequest.result.forEach((record) => operations.delete(record.id));
+        existingRequest.result.filter((record) => record.source !== 'history').forEach((record) => operations.delete(record.id));
         rows.forEach((row) => {
           const firestoreId = row.firestoreId || row.id;
           if (!firestoreId) return;
@@ -102,8 +102,10 @@ export function createWorkoutStorage({ indexedDB = globalThis.indexedDB, localSt
             operationKind: row.pending?.kind || (kind === 'manual' ? value.phase : row.phase || 'local'),
             status: kind === 'manual'
               ? value.phase || 'local'
-              : row.pending
-                ? 'pending'
+              : row.phase === 'error'
+                ? 'error'
+                : row.pending
+                  ? 'pending'
                 : row.confirmed && row.confirmed.exercise === (row.boundExercise || value.exercise) && row.confirmed.date === (row.boundDate || value.date) && row.confirmed.weight === Number(row.weight) && row.confirmed.repetitions === Number(row.repetitions) && row.confirmed.rpe === (row.rpe === '' || row.rpe == null ? null : Number(row.rpe))
                   ? 'confirmed'
                   : row.phase || 'local',
@@ -129,6 +131,43 @@ export function createWorkoutStorage({ indexedDB = globalThis.indexedDB, localSt
     await transactionDone(transaction);
   }
 
+  const fallbackOperationsKey = (uid) => `gymJournal:workoutOperations:${uid}`;
+
+  async function putOperation(operation) {
+    if (!operation?.uid || !operation.firestoreId || operation.source !== 'history' || !['update', 'delete'].includes(operation.operationKind)) throw new Error('Invalid workout recovery operation.');
+    const record = { ...operation, id: `${operation.uid}:history:${operation.firestoreId}`, draftKind: 'history', updatedAt: Date.now() };
+    if (!indexedDbAvailable) {
+      try {
+        const current = JSON.parse(localStorage?.getItem(fallbackOperationsKey(record.uid)) || '{}');
+        current[record.id] = record;
+        localStorage?.setItem(fallbackOperationsKey(record.uid), JSON.stringify(current));
+        return;
+      } catch (error) { throw storageError(error); }
+    }
+    try {
+      const database = await openDatabase();
+      const transaction = database.transaction(OPERATIONS, 'readwrite');
+      transaction.objectStore(OPERATIONS).put(record);
+      await transactionDone(transaction);
+    } catch (error) { throw storageError(error); }
+  }
+
+  async function deleteOperation(uid, firestoreId) {
+    const id = `${uid}:history:${firestoreId}`;
+    if (!indexedDbAvailable) {
+      try {
+        const current = JSON.parse(localStorage?.getItem(fallbackOperationsKey(uid)) || '{}');
+        delete current[id];
+        localStorage?.setItem(fallbackOperationsKey(uid), JSON.stringify(current));
+      } catch (error) { throw storageError(error); }
+      return;
+    }
+    const database = await openDatabase();
+    const transaction = database.transaction(OPERATIONS, 'readwrite');
+    transaction.objectStore(OPERATIONS).delete(id);
+    await transactionDone(transaction);
+  }
+
   async function listOperations(uid) {
     if (!indexedDbAvailable) {
       const records = [];
@@ -137,6 +176,7 @@ export function createWorkoutStorage({ indexedDB = globalThis.indexedDB, localSt
         const rows = kind === 'training' ? (value?.sets || []) : (value?.entries || []);
         rows.forEach((row) => { const firestoreId = row.firestoreId || row.id; if (firestoreId) records.push({ uid, firestoreId, draftKind: kind, status: row.pending ? 'pending' : row.confirmed ? 'confirmed' : row.phase || value.phase || 'local' }); });
       }
+      try { records.push(...Object.values(JSON.parse(localStorage?.getItem(fallbackOperationsKey(uid)) || '{}'))); } catch { throw new Error('The local workout recovery records could not be read.'); }
       return records;
     }
     const database = await openDatabase();
@@ -149,6 +189,7 @@ export function createWorkoutStorage({ indexedDB = globalThis.indexedDB, localSt
   async function clearUserData(uid) {
     if (!indexedDbAvailable) {
       for (const kind of ['training', 'manual']) localStorage?.removeItem(legacyDraftKey(uid, kind));
+      localStorage?.removeItem(fallbackOperationsKey(uid));
       return;
     }
     const database = await openDatabase();
@@ -204,5 +245,5 @@ export function createWorkoutStorage({ indexedDB = globalThis.indexedDB, localSt
     return { migrated, conflicts };
   }
 
-  return Object.freeze({ indexedDbAvailable, getDraft, putDraft, deleteDraft, listOperations, clearUserData, migrateLegacyUser });
+  return Object.freeze({ indexedDbAvailable, getDraft, putDraft, deleteDraft, putOperation, deleteOperation, listOperations, clearUserData, migrateLegacyUser });
 }

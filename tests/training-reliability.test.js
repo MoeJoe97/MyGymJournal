@@ -157,8 +157,9 @@ test('a confirmed rejection can be corrected and retried with the same ID', asyn
   let attempt = 0;
   const h = harness({ saveSet: async () => { if (!attempt++) throw Object.assign(new Error('rejected'), { code: 'permission-denied' }); } });
   h.mode.start('squat'); const row = complete(h.mode); const id = row.firestoreId;
-  await assert.rejects(h.mode.flush(), /rejected/); assert.equal(row.pending, null);
-  h.mode.updateSet(row.id, { weight: '55' }); await h.mode.flush();
+  await assert.rejects(h.mode.flush(), /rejected/); assert.equal(row.phase, 'error'); assert.deepEqual(row.pending, { kind: 'create', snapshot: { exercise: 'squat', date: h.mode.state.date, weight: 50, repetitions: 8, rpe: 8 } });
+  await assert.rejects(h.mode.flush(), /rejected by Firebase/);
+  h.mode.updateSet(row.id, { weight: '55' }); assert.equal(row.pending, null); await h.mode.flush();
   assert.equal(row.firestoreId, id); assert.equal(h.mode.status(row), 'Saved to Firebase'); h.mode.reset();
 });
 
@@ -410,6 +411,27 @@ test('deleting a local row during asynchronous preparation prevents the stale Fi
   await h.mode.removeSet(row.id, async () => {});
   preparing.resolve(1); await pendingSave;
   assert.equal(h.writes.length, 0); assert.equal(h.mode.state.sets.length, 0); h.mode.reset();
+});
+
+test('offline deletion persists a stable tombstone and reconciles before server deletion', async () => {
+  let remote = null, deleteCalls = 0;
+  const h = harness({
+    saveSet: async ({ set, snapshot, kind }) => { if (kind === 'delete') { deleteCalls += 1; remote = null; } else remote = { ...snapshot }; },
+    reconcileSet: async ({ set, snapshot }) => set.pending?.kind === 'delete' ? (remote ? 'not-applied' : true) : JSON.stringify(remote) === JSON.stringify(snapshot),
+  });
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false } });
+  try {
+    h.mode.start('squat'); const row = complete(h.mode); await h.mode.flush(); const stableId = row.firestoreId;
+    await h.mode.removeSet(row.id, async () => { throw new Error('offline deletion must not call Firebase'); });
+    assert.equal(row.firestoreId, stableId); assert.equal(row.phase, 'deleting'); assert.equal(h.mode.status(row), 'Pending synchronization'); assert.ok(remote);
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true } });
+    await h.mode.flush();
+    assert.equal(deleteCalls, 1); assert.equal(remote, null); assert.equal(h.mode.state.sets.length, 0);
+  } finally {
+    h.mode.reset();
+    if (original) Object.defineProperty(globalThis, 'navigator', original); else delete globalThis.navigator;
+  }
 });
 
 test('confirmed set deletion waits for remote success and keeps the row on failure', async () => {

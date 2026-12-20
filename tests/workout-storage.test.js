@@ -77,6 +77,19 @@ test('keeps per-user drafts and rebuilds the operation index without stale rows'
   assert.equal((await storage.listOperations('bob')).length, 1);
 });
 
+test('history edit and deletion intents share the durable operation store and survive draft updates', async () => {
+  const storage = createStorage();
+  const operation = { uid: 'alice', firestoreId: 'stable-history-id', source: 'history', operationKind: 'update', status: 'pending', intent: { expected: { weight: 60 }, desired: { weight: 62.5 } } };
+  await storage.putOperation(operation);
+  await storage.putDraft('alice', 'training', { sets: [{ id: 'row', firestoreId: 'training-id', phase: 'local' }] });
+  assert.deepEqual((await storage.listOperations('alice')).filter((entry) => entry.source === 'history').map((entry) => [entry.firestoreId, entry.status]), [['stable-history-id', 'pending']]);
+  await storage.putOperation({ ...operation, operationKind: 'delete', status: 'error' });
+  assert.equal((await storage.listOperations('alice')).find((entry) => entry.source === 'history').operationKind, 'delete');
+  await storage.deleteOperation('alice', operation.firestoreId);
+  assert.equal((await storage.listOperations('alice')).some((entry) => entry.source === 'history'), false);
+  assert.equal((await storage.listOperations('bob')).length, 0);
+});
+
 test('separate storage clients observe durable records from concurrent tabs', async () => {
   const databaseName = `workouts-tabs-${randomUUID()}`;
   const firstTab = createWorkoutStorage({ indexedDB, localStorage: new MemoryStorage(), databaseName });
@@ -123,10 +136,12 @@ test('uses an explicitly weaker localStorage fallback when IndexedDB is unavaila
   assert.deepEqual(await storage.migrateLegacyUser('alice'), { migrated: [], conflicts: [], fallback: true });
   assert.deepEqual(await storage.getDraft('alice', 'training'), { exercise: 'squat', sets: [] });
   await storage.putDraft('bob', 'manual', { phase: 'saving', entries: [{ id: 'bob-row', firestoreId: 'bob-set' }] });
-  assert.equal((await storage.listOperations('bob'))[0].status, 'saving');
+  await storage.putOperation({ uid: 'bob', firestoreId: 'bob-history', source: 'history', operationKind: 'delete', status: 'pending', intent: { expected: { weight: 10 } } });
+  assert.equal((await storage.listOperations('bob')).length, 2);
   assert.equal(await storage.getDraft('alice', 'manual'), null);
   await storage.clearUserData('bob');
   assert.equal(await storage.getDraft('bob', 'manual'), null);
+  assert.equal((await storage.listOperations('bob')).length, 0);
 });
 
 test('reports quota failures without claiming a local save', async () => {
